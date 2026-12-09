@@ -1,0 +1,32 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: scale-kg-slo-alerts
+  namespace: scale-kg
+  labels:
+    app.kubernetes.io/name: scale-kg
+spec:
+  groups:
+    - name: scale-kg.latency-budgets
+      rules:
+        - alert: ScaleKG2HopLatencyBudgetBreach
+          expr: histogram_quantile(0.95, sum(rate(scale_kg_traversal_duration_seconds_bucket{depth="2"}[5m])) by (le)) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "2-hop P95 traversal latency exceeded 100ms Gate 2 budget"
+        - alert: ScaleKG3HopLatencyBudgetBreach
+          expr: histogram_quantile(0.95, sum(rate(scale_kg_traversal_duration_seconds_bucket{depth="3"}[5m])) by (le)) > 0.3
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "3-hop P95 traversal latency exceeded 300ms Gate 2 budget"
+        - alert: ScaleKGGuardrailViolationSpike
+          expr: sum(rate(scale_kg_guardrail_violations_total[5m])) > 10
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Elevated Lean Graph or query guardrail violation rate detected"

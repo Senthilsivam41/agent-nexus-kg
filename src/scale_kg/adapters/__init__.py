@@ -13,6 +13,8 @@ from scale_kg.adapters.base import (
 from scale_kg.adapters.container_server import (
     ContainerTransport,
     HugeGraphContainerApp,
+    JanusGraphContainerApp,
+    NebulaContainerApp,
     Neo4jContainerApp,
     PuppyGraphContainerApp,
     create_app,
@@ -41,7 +43,9 @@ __all__ = [
     "HugeGraphStore",
     "IcebergPuppyGraphStore",
     "InMemoryGraphStore",
+    "JanusGraphContainerApp",
     "JanusGraphStore",
+    "NebulaContainerApp",
     "NebulaGraphStore",
     "Neo4jContainerApp",
     "Neo4jGraphStore",

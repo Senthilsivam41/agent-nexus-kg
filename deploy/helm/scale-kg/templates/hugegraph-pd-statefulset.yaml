@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-hugegraph-pd
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hugegraph-pd
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: hugegraph-pd
+  ports:
+    - name: pd
+      port: {{ .Values.hugegraph.pd.port }}
+    - name: raft
+      port: {{ .Values.hugegraph.pd.raftPort }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-hugegraph-pd
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hugegraph-pd
+spec:
+  serviceName: {{ include "scale-kg.fullname" . }}-hugegraph-pd
+  replicas: {{ .Values.hugegraph.pd.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: hugegraph-pd
+  template:
+    metadata:
+      labels:
+        {{- include "scale-kg.labels" . | nindent 8 }}
+        app.kubernetes.io/component: hugegraph-pd
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+                  app.kubernetes.io/component: hugegraph-pd
+              topologyKey: topology.kubernetes.io/zone
+      containers:
+        - name: hugegraph-pd
+          image: {{ .Values.hugegraph.pd.image }}
+          ports:
+            - name: pd
+              containerPort: {{ .Values.hugegraph.pd.port }}
+            - name: raft
+              containerPort: {{ .Values.hugegraph.pd.raftPort }}
+          env:
+            - name: RAFT_REPLICATION_FACTOR
+              value: {{ .Values.hugegraph.hstore.raftReplicationFactor | quote }}
+          volumeMounts:
+            - name: pd-data
+              mountPath: /hugegraph-pd/pd_data
+  volumeClaimTemplates:
+    - metadata:
+        name: pd-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.hugegraph.pd.storageClassName }}
+        resources:
+          requests:
+            storage: {{ .Values.hugegraph.pd.storageSize }}

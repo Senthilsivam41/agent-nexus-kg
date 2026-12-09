@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal, cast
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from scale_kg.adapters.base import GraphStore, GraphStoreUnavailableError
 from scale_kg.api.grpc_service import (
@@ -43,7 +43,6 @@ from scale_kg.api.models import (
 from scale_kg.api.state import (
     ScaleKGApiState,
     build_graph_store,
-    verify_api_key_token,
 )
 from scale_kg.config import ScaleKGConfig
 from scale_kg.core.guardrails import GuardrailViolationError
@@ -54,8 +53,20 @@ from scale_kg.core.models import (
     TraversalResult,
 )
 from scale_kg.lakehouse.store import HistoricalGraphSlice, LakehouseDocument
+from scale_kg.observability.telemetry import (
+    PROMETHEUS_CONTENT_TYPE,
+    ScaleKGTelemetry,
+)
 from scale_kg.routing.directory import EntityResolutionError
 from scale_kg.routing.hybrid_rag import HybridRAGRequest, HybridRAGResult
+from scale_kg.security.auth import (
+    AuthConfig,
+    AuthenticationError,
+    AuthorizationError,
+    Permission,
+    Principal,
+    TLSConfig,
+)
 
 __all__ = [
     "ScaleKGApiState",
@@ -72,6 +83,8 @@ def create_app(
     shard_map: Mapping[Domain, GraphStore] | None = None,
     warehouse_dir: str | Path | None = None,
     api_key: str | None = None,
+    auth_config: AuthConfig | None = None,
+    telemetry: ScaleKGTelemetry | None = None,
     config: ScaleKGConfig | None = None,
     embedder: Callable[[str], list[float]] | None = None,
 ) -> FastAPI:
@@ -82,6 +95,8 @@ def create_app(
         shard_map=shard_map,
         warehouse_dir=warehouse_dir,
         api_key=api_key,
+        auth_config=auth_config,
+        telemetry=telemetry,
         config=config,
         embedder=embedder,
     )
@@ -96,11 +111,28 @@ def create_app(
     )
     app.state.scale_kg = state
 
+    @app.middleware("http")
+    async def _telemetry_middleware(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        state.telemetry.metrics.inc_counter(
+            "scale_kg_http_requests_total",
+            labels={
+                "method": request.method,
+                "path": request.url.path,
+                "status": str(response.status_code),
+            },
+        )
+        return response
+
     @app.exception_handler(GuardrailViolationError)
     async def _guardrail_exception_handler(
         _request: Request, exc: Exception
     ) -> JSONResponse:
         err = cast(GuardrailViolationError, exc)
+        state.telemetry.metrics.inc_counter(
+            "scale_kg_guardrail_violations_total",
+            labels={"code": err.violation.code.value},
+        )
         body = GuardrailErrorResponse(violation=err.violation).model_dump(mode="json")
         return JSONResponse(status_code=422, content=body)
 
@@ -129,49 +161,96 @@ def create_app(
         )
         return JSONResponse(status_code=400, content=body)
 
-    async def verify_api_key(
+    async def authenticate_request(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-    ) -> None:
-        if not verify_api_key_token(
-            state.api_key,
-            x_api_key=x_api_key,
-            authorization=authorization,
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or missing API key.",
+    ) -> Principal:
+        try:
+            return state.authenticator.authenticate(
+                x_api_key=x_api_key,
+                authorization=authorization,
             )
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    def require_permission(permission: Permission) -> Any:
+        async def _check(
+            x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+            authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+        ) -> Principal:
+            try:
+                principal = state.authenticator.authenticate(
+                    x_api_key=x_api_key,
+                    authorization=authorization,
+                )
+            except AuthenticationError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            try:
+                state.authenticator.authorize(principal, permission)
+            except AuthorizationError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            return principal
+
+        return Depends(_check)
 
     @app.get("/v1/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
         """Report shard health and coordinator, directory, and lakehouse counters."""
         return await state.check_health()
 
+    @app.get(
+        "/metrics",
+        response_class=PlainTextResponse,
+        tags=["observability"],
+        dependencies=[require_permission(Permission.METRICS_READ)],
+    )
+    async def prometheus_metrics() -> PlainTextResponse:
+        """Expose Prometheus text-format counters and latency histograms."""
+        return PlainTextResponse(
+            content=state.telemetry.metrics.render_prometheus(),
+            media_type=PROMETHEUS_CONTENT_TYPE,
+        )
+
     protected = APIRouter(
         prefix="/v1",
-        dependencies=[Depends(verify_api_key)],
+        dependencies=[Depends(authenticate_request)],
     )
 
-    @protected.post("/ingest", response_model=IngestResponse, tags=["graph"])
+    @protected.post(
+        "/ingest",
+        response_model=IngestResponse,
+        tags=["graph"],
+        dependencies=[require_permission(Permission.GRAPH_WRITE)],
+    )
     async def ingest(request: IngestRequest) -> IngestResponse:
         """Validate and upsert nodes, edges, aliases, lakehouse docs, and vectors."""
         return await state.ingest(request)
 
-    @protected.post("/traverse", response_model=TraversalResult, tags=["graph"])
+    @protected.post(
+        "/traverse",
+        response_model=TraversalResult,
+        tags=["graph"],
+        dependencies=[require_permission(Permission.GRAPH_READ)],
+    )
     async def traverse(request: TraversalRequest) -> TraversalResult:
         """Execute a guardrail-enforced 1-to-3 hop federated traversal."""
         return await state.traverse(request)
 
     @protected.post(
-        "/hybrid-retrieve", response_model=HybridRAGResult, tags=["retrieval"]
+        "/hybrid-retrieve",
+        response_model=HybridRAGResult,
+        tags=["retrieval"],
+        dependencies=[require_permission(Permission.GRAPH_READ)],
     )
     async def hybrid_retrieve(request: HybridRAGRequest) -> HybridRAGResult:
         """Execute the 5-stage Seed-Then-Expand Vector + KG + Lakehouse pipeline."""
         return await state.hybrid_retrieve(request)
 
     @protected.post(
-        "/benchmark/run", response_model=BenchmarkRunResponse, tags=["benchmark"]
+        "/benchmark/run",
+        response_model=BenchmarkRunResponse,
+        tags=["benchmark"],
+        dependencies=[require_permission(Permission.BENCHMARK_RUN)],
     )
     async def run_benchmark(request: BenchmarkRunRequest) -> BenchmarkRunResponse:
         """Run the 7-workload Gate 2 benchmark suite and generate an ADR report."""
@@ -181,6 +260,7 @@ def create_app(
         "/nodes/{node_id:path}/neighbors",
         response_model=NeighborsResponse,
         tags=["graph"],
+        dependencies=[require_permission(Permission.GRAPH_READ)],
     )
     async def get_node_neighbors(
         node_id: str,
@@ -198,12 +278,22 @@ def create_app(
             limit=limit,
         )
 
-    @protected.get("/nodes/{node_id:path}", response_model=EntityNode, tags=["graph"])
+    @protected.get(
+        "/nodes/{node_id:path}",
+        response_model=EntityNode,
+        tags=["graph"],
+        dependencies=[require_permission(Permission.GRAPH_READ)],
+    )
     async def get_node(node_id: str) -> EntityNode:
         """Fetch an EntityNode by canonical ID, legacy ID, or alias."""
         return await state.get_node(node_id)
 
-    @protected.get("/stats", response_model=StatsResponse, tags=["system"])
+    @protected.get(
+        "/stats",
+        response_model=StatsResponse,
+        tags=["system"],
+        dependencies=[require_permission(Permission.GRAPH_READ)],
+    )
     async def stats() -> StatsResponse:
         """Return graph, coordinator, entity directory, and lakehouse counters."""
         return await state.stats()
@@ -212,6 +302,7 @@ def create_app(
         "/lakehouse/documents",
         response_model=PutDocumentsResponse,
         tags=["lakehouse"],
+        dependencies=[require_permission(Permission.LAKEHOUSE_WRITE)],
     )
     async def put_lakehouse_documents(
         request: PutDocumentsRequest,
@@ -223,6 +314,7 @@ def create_app(
         "/lakehouse/documents/{lakehouse_ref:path}",
         response_model=LakehouseDocument,
         tags=["lakehouse"],
+        dependencies=[require_permission(Permission.LAKEHOUSE_READ)],
     )
     async def get_lakehouse_document(lakehouse_ref: str) -> LakehouseDocument:
         """Retrieve an authoritative Lakehouse document by ``lakehouse_ref``."""
@@ -232,6 +324,7 @@ def create_app(
         "/lakehouse/slices",
         response_model=WriteSliceResponse,
         tags=["lakehouse"],
+        dependencies=[require_permission(Permission.LAKEHOUSE_WRITE)],
     )
     async def write_lakehouse_slice(
         graph_slice: HistoricalGraphSlice,
@@ -243,6 +336,7 @@ def create_app(
         "/lakehouse/slices",
         response_model=SliceListResponse,
         tags=["lakehouse"],
+        dependencies=[require_permission(Permission.LAKEHOUSE_READ)],
     )
     async def list_lakehouse_slices(
         domain: Annotated[Domain | None, Query()] = None,
@@ -254,6 +348,7 @@ def create_app(
         "/lakehouse/slices/{slice_id}",
         response_model=HistoricalGraphSlice,
         tags=["lakehouse"],
+        dependencies=[require_permission(Permission.LAKEHOUSE_READ)],
     )
     async def get_lakehouse_slice(slice_id: str) -> HistoricalGraphSlice:
         """Load a historical graph slice by ``slice_id``."""
@@ -263,6 +358,7 @@ def create_app(
         "/directory/aliases",
         response_model=RegisterAliasesResponse,
         tags=["directory"],
+        dependencies=[require_permission(Permission.DIRECTORY_WRITE)],
     )
     async def register_directory_aliases(
         request: RegisterAliasesRequest,
@@ -274,6 +370,7 @@ def create_app(
         "/directory/resolve/{entity_id:path}",
         response_model=DirectoryResolveResponse,
         tags=["directory"],
+        dependencies=[require_permission(Permission.DIRECTORY_READ)],
     )
     async def resolve_directory_entity(entity_id: str) -> DirectoryResolveResponse:
         """Canonicalize an entity ID/alias and resolve its owning Domain shard."""
@@ -353,7 +450,19 @@ def main() -> None:
         "--warehouse-dir", default=os.environ.get("SCALE_KG_WAREHOUSE_DIR")
     )
     parser.add_argument("--grpc-port", type=int, default=None)
+    parser.add_argument(
+        "--tls-cert", default=os.environ.get("SCALE_KG_TLS_CERT") or None
+    )
+    parser.add_argument("--tls-key", default=os.environ.get("SCALE_KG_TLS_KEY") or None)
+    parser.add_argument("--tls-ca", default=os.environ.get("SCALE_KG_TLS_CA") or None)
     args = parser.parse_args()
+
+    tls_cfg = TLSConfig(
+        cert_file=Path(args.tls_cert) if args.tls_cert else None,
+        key_file=Path(args.tls_key) if args.tls_key else None,
+        ca_file=Path(args.tls_ca) if args.tls_ca else None,
+    )
+    ssl_kwargs = tls_cfg.to_uvicorn_kwargs()
 
     app = create_app(
         backend=args.backend,
@@ -368,7 +477,9 @@ def main() -> None:
                 scale_state.grpc_servicer, host=args.host, port=args.grpc_port
             )
             await grpc_server.start()
-            uvi_config = uvicorn.Config(app, host=args.host, port=args.port)
+            uvi_config = uvicorn.Config(
+                app, host=args.host, port=args.port, **ssl_kwargs
+            )
             uvi_server = uvicorn.Server(uvi_config)
             try:
                 await uvi_server.serve()
@@ -378,7 +489,7 @@ def main() -> None:
         asyncio.run(_serve_both())
         return
 
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, **ssl_kwargs)
 
 
 if __name__ == "__main__":

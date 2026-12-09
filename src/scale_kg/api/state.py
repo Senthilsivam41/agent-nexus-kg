@@ -54,6 +54,7 @@ from scale_kg.lakehouse.store import (
     LakehouseContentStore,
     LakehouseDocument,
 )
+from scale_kg.observability.telemetry import ScaleKGTelemetry
 from scale_kg.routing.coordinator import QueryCoordinator
 from scale_kg.routing.directory import (
     EntityDirectory,
@@ -66,6 +67,7 @@ from scale_kg.routing.hybrid_rag import (
     HybridRAGResult,
     InMemoryVectorIndex,
 )
+from scale_kg.security.auth import AuthConfig, Authenticator
 
 
 def verify_api_key_token(
@@ -147,6 +149,8 @@ class ScaleKGApiState:
         shard_map: Mapping[Domain, GraphStore] | None = None,
         warehouse_dir: str | Path | None = None,
         api_key: str | None = None,
+        auth_config: AuthConfig | None = None,
+        telemetry: ScaleKGTelemetry | None = None,
         config: ScaleKGConfig | None = None,
         embedder: Callable[[str], list[float]] | None = None,
     ) -> None:
@@ -166,9 +170,20 @@ class ScaleKGApiState:
         self.backend_name = resolved_backend
 
         raw_key = api_key if api_key is not None else os.environ.get("SCALE_KG_API_KEY")
-        self.api_key: str | None = (
-            raw_key.strip() if raw_key and raw_key.strip() else None
-        )
+        if auth_config is not None:
+            resolved_auth = auth_config
+            if resolved_auth.api_key is None and raw_key and raw_key.strip():
+                resolved_auth = resolved_auth.model_copy(
+                    update={"api_key": raw_key.strip()}
+                )
+        else:
+            resolved_auth = AuthConfig(
+                api_key=raw_key.strip() if raw_key and raw_key.strip() else None
+            )
+        self.auth_config = resolved_auth
+        self.authenticator = Authenticator(self.auth_config)
+        self.api_key: str | None = self.auth_config.api_key
+        self.telemetry: ScaleKGTelemetry = telemetry or ScaleKGTelemetry()
 
         stores_arg: GraphStore | Mapping[Domain, GraphStore]
         if shard_map is not None:
@@ -267,39 +282,102 @@ class ScaleKGApiState:
 
     async def ingest(self, request: IngestRequest) -> IngestResponse:
         """Validate and ingest nodes, edges, aliases, lakehouse docs, and vectors."""
-        nodes_upserted = await self.coordinator.upsert_nodes(
-            request.nodes, aliases=request.aliases
-        )
-        if request.aliases and not request.nodes:
-            for target_id, alias_list in request.aliases.items():
-                for alias in alias_list:
-                    self.directory.register_alias(alias, target_id)
+        with self.telemetry.start_span(
+            "scale_kg.ingest",
+            attributes={
+                "backend": self.backend_name,
+                "nodes.count": len(request.nodes),
+                "edges.count": len(request.edges),
+            },
+        ):
+            nodes_upserted = await self.coordinator.upsert_nodes(
+                request.nodes, aliases=request.aliases
+            )
+            if request.aliases and not request.nodes:
+                for target_id, alias_list in request.aliases.items():
+                    for alias in alias_list:
+                        self.directory.register_alias(alias, target_id)
 
-        edges_upserted = await self.coordinator.upsert_edges(request.edges)
-        docs_stored = (
-            self.lakehouse.put_documents(request.documents) if request.documents else 0
-        )
+            edges_upserted = await self.coordinator.upsert_edges(request.edges)
+            docs_stored = (
+                self.lakehouse.put_documents(request.documents)
+                if request.documents
+                else 0
+            )
 
-        embeddings_indexed = 0
-        for entity_id, embedding in request.embeddings.items():
-            domain = self.directory.try_resolve_domain(entity_id)
-            self.vector_index.upsert(entity_id, embedding, domain=domain)
-            embeddings_indexed += 1
+            embeddings_indexed = 0
+            for entity_id, embedding in request.embeddings.items():
+                domain = self.directory.try_resolve_domain(entity_id)
+                self.vector_index.upsert(entity_id, embedding, domain=domain)
+                embeddings_indexed += 1
 
-        return IngestResponse(
-            nodes_upserted=nodes_upserted,
-            edges_upserted=edges_upserted,
-            documents_stored=docs_stored,
-            embeddings_indexed=embeddings_indexed,
-        )
+            if nodes_upserted:
+                self.telemetry.metrics.inc_counter(
+                    "scale_kg_ingest_nodes_total", amount=float(nodes_upserted)
+                )
+            if edges_upserted:
+                self.telemetry.metrics.inc_counter(
+                    "scale_kg_ingest_edges_total", amount=float(edges_upserted)
+                )
+
+            return IngestResponse(
+                nodes_upserted=nodes_upserted,
+                edges_upserted=edges_upserted,
+                documents_stored=docs_stored,
+                embeddings_indexed=embeddings_indexed,
+            )
 
     async def traverse(self, request: TraversalRequest) -> TraversalResult:
         """Execute a guardrail-enforced federated k-hop traversal."""
-        return await self.coordinator.traverse(request)
+        with self.telemetry.start_span(
+            "scale_kg.traverse",
+            attributes={
+                "backend": self.backend_name,
+                "max_depth": request.max_depth,
+                "seed_count": len(request.seed_ids),
+            },
+        ) as span:
+            result = await self.coordinator.traverse(request)
+            span.attributes["aborted"] = result.metrics.aborted
+            span.attributes["nodes_expanded"] = result.metrics.nodes_expanded
+            self.telemetry.metrics.inc_counter(
+                "scale_kg_traversal_requests_total",
+                labels={
+                    "depth": str(request.max_depth),
+                    "aborted": str(result.metrics.aborted).lower(),
+                },
+            )
+            self.telemetry.metrics.observe_histogram(
+                "scale_kg_traversal_duration_seconds",
+                result.metrics.execution_time_ms / 1000.0,
+                labels={"depth": str(request.max_depth)},
+            )
+            if result.metrics.violation is not None:
+                self.telemetry.metrics.inc_counter(
+                    "scale_kg_guardrail_violations_total",
+                    labels={"code": result.metrics.violation.code.value},
+                )
+            return result
 
     async def hybrid_retrieve(self, request: HybridRAGRequest) -> HybridRAGResult:
         """Execute the 5-stage Seed-Then-Expand Hybrid GraphRAG pipeline."""
-        return await self.hybrid_router.retrieve(request)
+        with self.telemetry.start_span(
+            "scale_kg.hybrid_retrieve",
+            attributes={
+                "backend": self.backend_name,
+                "max_depth": request.max_depth,
+                "top_n": request.top_n,
+            },
+        ) as span:
+            result = await self.hybrid_router.retrieve(request)
+            span.attributes["hit_count"] = len(result.hits)
+            span.attributes["hydrated_count"] = result.hydrated_count
+            self.telemetry.record_hybrid_rag_trace(
+                result,
+                query_text=request.query_text,
+                trace_id=span.trace_id,
+            )
+            return result
 
     async def get_node(self, node_id: str) -> EntityNode:
         """Fetch an EntityNode by ID or registered alias, or raise EntityResolutionError."""

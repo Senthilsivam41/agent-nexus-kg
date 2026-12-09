@@ -1,5 +1,6 @@
 services:
   api:
+    profiles: ["core"]
     build:
       context: .
       dockerfile: docker/api/Dockerfile
@@ -14,6 +15,11 @@ services:
       SCALE_KG_NEO4J_URI: http://neo4j:7474
       SCALE_KG_HUGEGRAPH_URL: http://hugegraph:8080
       SCALE_KG_PUPPYGRAPH_URL: http://puppygraph:8081
+      SCALE_KG_JANUSGRAPH_URL: http://janusgraph:8182
+      SCALE_KG_NEBULA_URL: http://nebula:9669
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-scale-kg}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
     volumes:
       - ./.docker-data/warehouse:/data/warehouse
     healthcheck:
@@ -70,6 +76,36 @@ services:
       - /private/var/folders:/private/var/folders
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=1)"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  janusgraph:
+    profiles: ["janusgraph"]
+    build:
+      context: .
+      dockerfile: docker/janusgraph/Dockerfile
+    image: scale-kg-janusgraph:latest
+    container_name: scale-kg-janusgraph
+    ports:
+      - "8182:8182"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8182/health', timeout=1)"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  nebula:
+    profiles: ["nebula"]
+    build:
+      context: .
+      dockerfile: docker/nebula/Dockerfile
+    image: scale-kg-nebula:latest
+    container_name: scale-kg-nebula
+    ports:
+      - "9669:9669"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9669/health', timeout=1)"]
       interval: 5s
       timeout: 2s
       retries: 5
