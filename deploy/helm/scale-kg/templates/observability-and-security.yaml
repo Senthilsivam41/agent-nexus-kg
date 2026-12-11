@@ -1,0 +1,65 @@
+{{- if .Values.observability.prometheus.serviceMonitorEnabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-api
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.observability.prometheus.scrapeInterval }}
+{{- end }}
+---
+{{- if .Values.security.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-api
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: {{ .Values.security.ingress.className }}
+  {{- if .Values.security.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.security.ingress.host }}
+      secretName: {{ .Values.security.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.security.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "scale-kg.fullname" . }}-api
+                port:
+                  name: http
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-default-deny-ingress
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}

@@ -5,10 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Interactive Showcase Dashboard (`scale_kg.showcase`):**
-  - Mounted FastAPI `/showcase` dashboard UI and `/showcase/api/*` endpoints (`/showcase/api/snapshot`, live simulation, guardrail probe, hot-path promo, hybrid RAG, and ramp endpoints) with ETag caching and concurrency backpressure.
-  - Zero-build 5-tab static dashboard (`index.html`, `styles.css`, `app.js`, `charts.js`, `views.js`) packaged via `[tool.setuptools.package-data]`.
-  - Static showcase bundle exporter (`python -m scale_kg.showcase.build`) generating `index.html`, `snapshot.json`, `history.json`, `assets/*`, and benchmark delta Markdown summaries.
-  - Local Makefile targets `make showcase-build` and `make showcase`.
-  - Netlify configuration (`netlify.toml`) with security/CSP headers and cache rules, plus `.github/workflows/showcase.yml` for automated PR previews and production deploys.
-- Updated `portfolio.yaml` REST endpoint inventory with `/showcase` and `/showcase/api/snapshot`.
+- **Unified CLI (`scale_kg.cli` / `scale-kg` script):** Added `generate`, `benchmark`, `adr`, `ingest-bulk`, `demo`, and `serve` subcommands for local synthetic dataset export (JSON/Parquet), Gate 2 benchmarking, ADR synthesis, and TLS-enabled serving (`SEN-79`).
+- **Hybrid Bulk & Idempotent Kafka Streaming Ingestion (`scale_kg.ingestion`):** Added partition-aware `BulkLoader` (`domain`/`bucket_16` batching targeting >=50K edges/sec with strict/quarantine validation) and `IdempotentKafkaIngestor` (`InMemoryKafkaConsumer` + optional `AIOKafkaConsumerAdapter`, replay deduplication, `lakehouse_ref` and lineage preservation, dead-letter queue, and live degree-threshold supernode bucket promotion) (`SEN-80`).
+- **Observability & Security Hardening (`scale_kg.observability`, `scale_kg.security`):** Added `ScaleKGTelemetry` (OpenTelemetry span bridge, Prometheus `GET /metrics` counters/histograms, slow-query logging, and Langfuse retrieval trace export), plus `AuthConfig`/`Authenticator` (OIDC JWT validation, per-endpoint RBAC on REST & gRPC, and TLS 1.2+/mTLS Uvicorn configuration) (`SEN-81`).
+- **Docker Profiles & Multi-AZ Kubernetes Deployment (`docker-compose.yml`, `deploy/`):** Added isolated Docker Compose profiles (`core`, `neo4j`, `hugegraph`, `puppygraph`, `janusgraph`, `nebula`), Helm chart (`deploy/helm/scale-kg/`), standalone multi-AZ K8s manifest (`deploy/k8s/multi-az-production.yaml`) with 3x Raft replication and scheduled snapshot `CronJob`, and Grafana/Prometheus SLO alert definitions (`SEN-81`).

@@ -17,6 +17,9 @@ dependencies = [
     "uvicorn>=0.30,<1.0",
 ]
 
+[project.scripts]
+scale-kg = "scale_kg.cli:main"
+
 [project.optional-dependencies]
 neo4j = [
     "neo4j>=5.0",

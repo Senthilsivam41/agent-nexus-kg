@@ -585,8 +585,76 @@ async def _handle_client(
         await writer.wait_closed()
 
 
+class JanusGraphContainerApp:
+    """HTTP Gremlin contract container service for the ``janusgraph`` Docker profile."""
+
+    def __init__(self) -> None:
+        self.store = InMemoryGraphStore()
+
+    async def handle(
+        self,
+        method: str,
+        raw_path: str,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, dict[str, Any]]:
+        _ = headers
+        path = urlsplit(raw_path).path
+        if method == "GET" and path in ("/", "/health"):
+            return 200, {
+                "status": "ok",
+                "engine": "janusgraph",
+                "backend": "scylla+opensearch",
+            }
+        if method == "GET" and path == "/stats":
+            stats = await self.store.count_stats()
+            return 200, stats.model_dump(mode="json")
+        if method == "POST" and path == "/gremlin":
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            return 200, {
+                "engine": "janusgraph",
+                "gremlin": str(payload.get("gremlin", "")),
+                "status": "ok",
+            }
+        return 404, {"error": f"Unhandled JanusGraph route {method} {path}"}
+
+
+class NebulaContainerApp:
+    """HTTP nGQL contract container service for the ``nebula`` Docker profile."""
+
+    def __init__(self) -> None:
+        self.store = InMemoryGraphStore()
+
+    async def handle(
+        self,
+        method: str,
+        raw_path: str,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, dict[str, Any]]:
+        _ = headers
+        path = urlsplit(raw_path).path
+        if method == "GET" and path in ("/", "/health"):
+            return 200, {
+                "status": "ok",
+                "engine": "nebulagraph",
+                "space": "scale_kg",
+            }
+        if method == "GET" and path == "/stats":
+            stats = await self.store.count_stats()
+            return 200, stats.model_dump(mode="json")
+        if method == "POST" and path == "/ngql":
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            return 200, {
+                "engine": "nebulagraph",
+                "ngql": str(payload.get("ngql", "")),
+                "status": "ok",
+            }
+        return 404, {"error": f"Unhandled NebulaGraph route {method} {path}"}
+
+
 def create_app(engine: str, *, warehouse_dir: str | Path | None = None) -> ContainerApp:
-    """Create a ContainerApp for ``neo4j``, ``hugegraph``, or ``puppygraph``."""
+    """Create a ContainerApp for any supported Docker engine profile."""
     normalized = engine.lower().strip()
     if normalized == "neo4j":
         return Neo4jContainerApp()
@@ -594,8 +662,13 @@ def create_app(engine: str, *, warehouse_dir: str | Path | None = None) -> Conta
         return HugeGraphContainerApp()
     if normalized == "puppygraph":
         return PuppyGraphContainerApp(default_warehouse=warehouse_dir)
+    if normalized == "janusgraph":
+        return JanusGraphContainerApp()
+    if normalized == "nebula":
+        return NebulaContainerApp()
     raise ValueError(
-        f"Unsupported engine '{engine}'; expected neo4j, hugegraph, or puppygraph."
+        f"Unsupported engine '{engine}'; expected neo4j, hugegraph, puppygraph, "
+        "janusgraph, or nebula."
     )
 
 
@@ -614,7 +687,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--engine",
-        choices=["neo4j", "hugegraph", "puppygraph"],
+        choices=["neo4j", "hugegraph", "puppygraph", "janusgraph", "nebula"],
         required=True,
     )
     parser.add_argument("--host", default="0.0.0.0")

@@ -35,6 +35,11 @@ from scale_kg.core.models import (
 from scale_kg.lakehouse.store import HistoricalGraphSlice, LakehouseDocument
 from scale_kg.routing.directory import EntityResolutionError
 from scale_kg.routing.hybrid_rag import HybridRAGRequest, HybridRAGResult
+from scale_kg.security.auth import (
+    AuthenticationError,
+    AuthorizationError,
+    Permission,
+)
 
 if TYPE_CHECKING:
     from scale_kg.api.state import ScaleKGApiState
@@ -49,6 +54,7 @@ class GrpcStatusCode(IntEnum):
     OK = 0
     INVALID_ARGUMENT = 3
     NOT_FOUND = 5
+    PERMISSION_DENIED = 7
     INTERNAL = 13
     UNAVAILABLE = 14
     UNAUTHENTICATED = 16
@@ -64,6 +70,8 @@ def grpc_status_to_http_status(
         return 422 if has_violation else 400
     if code == GrpcStatusCode.NOT_FOUND:
         return 404
+    if code == GrpcStatusCode.PERMISSION_DENIED:
+        return 403
     if code == GrpcStatusCode.UNAUTHENTICATED:
         return 401
     if code == GrpcStatusCode.UNAVAILABLE:
@@ -153,19 +161,25 @@ class ScaleKGGrpcServicer:
         """Return supported RPC method names on ScaleKGService."""
         return tuple(self._rpc_handlers.keys())
 
-    def _enforce_auth(self, metadata: Mapping[str, str] | None) -> None:
-        from scale_kg.api.state import verify_api_key_token
-
+    def _enforce_auth(
+        self,
+        metadata: Mapping[str, str] | None,
+        *,
+        permission: Permission | None = None,
+    ) -> None:
         meta = _normalize_metadata(metadata)
-        if not verify_api_key_token(
-            self.state.api_key,
-            x_api_key=meta.get("x-api-key"),
-            authorization=meta.get("authorization"),
-        ):
-            raise GrpcRpcError(
-                GrpcStatusCode.UNAUTHENTICATED,
-                "Invalid or missing API key metadata.",
+        try:
+            principal = self.state.authenticator.authenticate(
+                x_api_key=meta.get("x-api-key"),
+                authorization=meta.get("authorization"),
             )
+        except AuthenticationError as exc:
+            raise GrpcRpcError(GrpcStatusCode.UNAUTHENTICATED, str(exc)) from exc
+        if permission is not None:
+            try:
+                self.state.authenticator.authorize(principal, permission)
+            except AuthorizationError as exc:
+                raise GrpcRpcError(GrpcStatusCode.PERMISSION_DENIED, str(exc)) from exc
 
     async def _run_guarded(
         self,
@@ -173,9 +187,10 @@ class ScaleKGGrpcServicer:
         *,
         metadata: Mapping[str, str] | None,
         require_auth: bool = True,
+        permission: Permission | None = None,
     ) -> _ResultT:
         if require_auth:
-            self._enforce_auth(metadata)
+            self._enforce_auth(metadata, permission=permission)
         try:
             result = fn()
             if inspect.isawaitable(result):
@@ -219,6 +234,7 @@ class ScaleKGGrpcServicer:
         return await self._run_guarded(
             lambda: self.state.ingest(_coerce_model(request, IngestRequest)),
             metadata=metadata,
+            permission=Permission.GRAPH_WRITE,
         )
 
     async def Traverse(
@@ -231,6 +247,7 @@ class ScaleKGGrpcServicer:
         return await self._run_guarded(
             lambda: self.state.traverse(_coerce_model(request, TraversalRequest)),
             metadata=metadata,
+            permission=Permission.GRAPH_READ,
         )
 
     async def HybridRetrieve(
@@ -245,6 +262,7 @@ class ScaleKGGrpcServicer:
                 _coerce_model(request, HybridRAGRequest)
             ),
             metadata=metadata,
+            permission=Permission.GRAPH_READ,
         )
 
     async def RunBenchmark(
@@ -259,6 +277,7 @@ class ScaleKGGrpcServicer:
                 _coerce_model(request, BenchmarkRunRequest)
             ),
             metadata=metadata,
+            permission=Permission.BENCHMARK_RUN,
         )
 
     async def PutDocuments(
@@ -273,6 +292,7 @@ class ScaleKGGrpcServicer:
                 _coerce_model(request, PutDocumentsRequest)
             ),
             metadata=metadata,
+            permission=Permission.LAKEHOUSE_WRITE,
         )
 
     async def GetDocument(
@@ -285,6 +305,7 @@ class ScaleKGGrpcServicer:
         return await self._run_guarded(
             lambda: self.state.get_document(_extract_field(request, "lakehouse_ref")),
             metadata=metadata,
+            permission=Permission.LAKEHOUSE_READ,
         )
 
     async def WriteHistoricalSlice(
@@ -299,6 +320,7 @@ class ScaleKGGrpcServicer:
                 _coerce_model(request, HistoricalGraphSlice)
             ),
             metadata=metadata,
+            permission=Permission.LAKEHOUSE_WRITE,
         )
 
     async def GetHistoricalSlice(
@@ -311,6 +333,7 @@ class ScaleKGGrpcServicer:
         return await self._run_guarded(
             lambda: self.state.load_slice(_extract_field(request, "slice_id")),
             metadata=metadata,
+            permission=Permission.LAKEHOUSE_READ,
         )
 
     async def RegisterAliases(
@@ -325,6 +348,7 @@ class ScaleKGGrpcServicer:
                 _coerce_model(request, RegisterAliasesRequest)
             ),
             metadata=metadata,
+            permission=Permission.DIRECTORY_WRITE,
         )
 
     async def ResolveEntity(
@@ -337,6 +361,7 @@ class ScaleKGGrpcServicer:
         return await self._run_guarded(
             lambda: self.state.resolve_entity(_extract_field(request, "entity_id")),
             metadata=metadata,
+            permission=Permission.DIRECTORY_READ,
         )
 
     async def _rpc_check_health(

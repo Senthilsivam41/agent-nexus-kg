@@ -1,0 +1,15 @@
+apiVersion: v2
+name: scale-kg
+description: Multi-AZ Semantic Knowledge Graph platform (Agent Nexus KG) with HugeGraph PD/HStore 3x Raft replication, scheduled snapshots, and OpenTelemetry/Prometheus/Langfuse observability.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - knowledge-graph
+  - graphrag
+  - hugegraph
+  - iceberg
+  - opentelemetry
+home: https://github.com/Senthilsivam41/scale-kg
+maintainers:
+  - name: Agent Nexus KG Maintainers

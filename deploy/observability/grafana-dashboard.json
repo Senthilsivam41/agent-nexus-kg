@@ -1,0 +1,58 @@
+{
+  "title": "Agent Nexus KG (scale-kg) — GraphRAG & Traversal SLOs",
+  "uid": "scale-kg-slo-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "tags": ["scale-kg", "graphrag", "observability"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Traversal P95 Latency by Depth (Gate 2 Budgets: 25ms / 100ms / 300ms)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(scale_kg_traversal_duration_seconds_bucket[5m])) by (le, depth)) * 1000",
+          "legendFormat": "{{depth}}-hop P95 (ms)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Hybrid GraphRAG Retrieval P95 Latency (ms)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(scale_kg_hybrid_rag_duration_seconds_bucket[5m])) by (le)) * 1000",
+          "legendFormat": "HybridRAG P95 (ms)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Guardrail Violations (5m)",
+      "targets": [
+        {
+          "expr": "sum(increase(scale_kg_guardrail_violations_total[5m])) by (code)",
+          "legendFormat": "{{code}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Ingestion Throughput (Edges/sec) & Supernode Promotions",
+      "targets": [
+        {
+          "expr": "rate(scale_kg_ingest_edges_total[1m])",
+          "legendFormat": "Edges/sec"
+        },
+        {
+          "expr": "increase(scale_kg_supernode_promotions_total[5m])",
+          "legendFormat": "Supernode Promotions"
+        }
+      ]
+    }
+  ]
+}

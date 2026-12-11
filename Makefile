@@ -16,13 +16,13 @@ showcase: showcase-build
 	SCALE_KG_SHOWCASE_SNAPSHOT=dist/showcase/snapshot.json uv run python -m scale_kg.api.app --host 127.0.0.1 --port 8000
 
 docker-build:
-	docker compose --profile neo4j --profile hugegraph --profile puppygraph build
+	docker compose --profile core --profile neo4j --profile hugegraph --profile puppygraph --profile janusgraph --profile nebula build
 
 docker-up:
-	docker compose --profile neo4j --profile hugegraph --profile puppygraph up -d --build
+	docker compose --profile core --profile neo4j --profile hugegraph --profile puppygraph --profile janusgraph --profile nebula up -d --build
 
 docker-down:
-	docker compose --profile neo4j --profile hugegraph --profile puppygraph down
+	docker compose --profile core --profile neo4j --profile hugegraph --profile puppygraph --profile janusgraph --profile nebula down
 
 check:
 	uv run ruff format --check .

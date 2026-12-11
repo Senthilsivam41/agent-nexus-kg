@@ -21,17 +21,20 @@ Following repository guidelines, capabilities are separated by verified implemen
 * **Hybrid Vector + KG + Lakehouse Retrieval (`HybridGraphRAGRouter` & `LakehouseContentStore`):** 5-stage Seed-Then-Expand pipeline combining `InMemoryVectorIndex` cosine search, guarded KG expansion, Reciprocal Rank Fusion (`rrf_k=60`), selective top-$N$ PyArrow/Parquet hydration, and grounded `SourceCitation` assembly.
 * **Reference & Zero-ETL Parquet Adapters:** `InMemoryGraphStore` (partitioned reference baseline with `FaultState` injection) and `IcebergPuppyGraphStore` local PyArrow mode (`domain=<d>/bucket_16=<b>` Parquet partitions, Iceberg v2 metadata, `puppygraph_schema.json`, partition-pruned scans).
 * **Gate 2 Benchmark Harness (`scale_kg.benchmark`):** `PowerLawGraphGenerator` (`micro`, `local`, `cluster` presets), frozen `GoldenQuerySuite` (`GQ-01`..`GQ-07` cross-adapter parity), 7 PoC workloads (`BenchmarkSuite`), and automated weighted ADR generation (`generate_gate2_adr`).
-* **FastAPI REST & gRPC Service (`scale_kg.api`):** FastAPI `/v1/*` REST API (`create_app()`), typed `ScaleKGGrpcServicer` & `scale_kg.proto` contract (`scale_kg.v1.ScaleKGService`), HTTP JSON-gRPC bridge, structured `GuardrailViolation` `422` errors, optional API-key auth, and `python -m scale_kg.api.app` CLI.
-* **Interactive Showcase Dashboard (`scale_kg.showcase`):** Zero-build 5-tab dashboard served at `/showcase` (with `/showcase/api/snapshot` and live simulation endpoints) plus static bundle export (`python -m scale_kg.showcase.build`) with snapshot/history generation and PR delta summaries.
+* **FastAPI REST, gRPC & Unified CLI (`scale_kg.api`, `scale_kg.cli`):** FastAPI `/v1/*` REST API (`create_app()`), `/metrics` Prometheus exposition, typed `ScaleKGGrpcServicer` & `scale_kg.proto` contract (`scale_kg.v1.ScaleKGService`), HTTP JSON-gRPC bridge, structured `GuardrailViolation` `422` errors, and `scale-kg` CLI (`generate`, `benchmark`, `adr`, `ingest-bulk`, `demo`, `serve`).
+* **Hybrid Bulk & Idempotent Kafka Streaming Ingestion (`scale_kg.ingestion`):** Partition-aware `BulkLoader` (`domain`/`bucket_16` batching targeting >=50K edges/sec, quarantine/strict modes) and `IdempotentKafkaIngestor` (idempotent replay suppression, `lakehouse_ref` + source lineage preservation, dead-letter queue, live degree-threshold supernode promotion).
+* **Observability & Security Hardening (`scale_kg.observability`, `scale_kg.security`):** OpenTelemetry span bridging, Prometheus counters & latency histograms (`GET /metrics`), structured slow-query logs, Langfuse retrieval traces, OIDC JWT verification, RBAC permission matrix on REST & gRPC, and TLS 1.2+/mTLS server configuration.
+* **Deployment Profiles & Multi-AZ Kubernetes (`docker-compose.yml`, `deploy/`):** Isolated Docker Compose profiles (`core`, `neo4j`, `hugegraph`, `puppygraph`, `janusgraph`, `nebula`), Helm chart (`deploy/helm/scale-kg/`) & standalone K8s manifests (`deploy/k8s/multi-az-production.yaml`) for multi-AZ HugeGraph PD + HStore StatefulSets with 3x Raft replication and scheduled snapshots, plus Grafana dashboard & Prometheus SLO alert rules.
 
 ### Implemented & Verified Against Mock Transports / Drivers (Live Cluster Integration Pending)
 * **`HugeGraphStore`:** Async `httpx` REST/Gremlin/OpenCypher client with PD partition headers and deterministic placement hints.
 * **`Neo4jGraphStore`:** Async `AsyncCypherDriver` Composite shard adapter (`kg_<domain>`) with cross-shard proxy creation and continuation queues (optional `scale-kg[neo4j]` extra).
 * **`IcebergPuppyGraphStore` (Remote Mode):** HTTP `/cypher` and `/gremlin` execution against a live PuppyGraph endpoint.
+* **`AIOKafkaConsumerAdapter` & Remote Langfuse Ingestion:** Optional live Kafka (`aiokafka`) and Langfuse HTTP flush verified via in-memory/mock transports; live cluster end-to-end validation pending.
 
 ### Contract Stubs & Planned Infrastructure
 * **Tier-2 Contract Stubs (`scale_kg.adapters.stubs`):** `JanusGraphStore` (ScyllaDB + OpenSearch Gremlin builder) and `NebulaGraphStore` (nGQL builder) extend `_ContractStubBase(InMemoryGraphStore)` for contract parity and Gate 2 modeling.
-* **Planned (Not Yet Implemented in `src/scale_kg/`):** Kafka streaming ingestion pipelines, Kubernetes multi-AZ StatefulSets/Helm charts, OpenTelemetry/Prometheus/Langfuse exporters, OIDC/Entra ID auth, and live 100M–10B cluster benchmarks (see [System Design Specification](docs/DESIGN.md)).
+* **Live Cluster Execution Pending:** Multi-AZ Kubernetes cluster rollout and live 100M–10B cluster benchmark runs against dedicated cloud clusters (see [System Design Specification](docs/DESIGN.md)).
 
 ---
 

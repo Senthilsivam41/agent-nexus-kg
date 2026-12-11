@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-hugegraph-hstore
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hugegraph-hstore
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: hugegraph-hstore
+  ports:
+    - name: store
+      port: {{ .Values.hugegraph.hstore.port }}
+    - name: raft
+      port: {{ .Values.hugegraph.hstore.raftPort }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-hugegraph-hstore
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hugegraph-hstore
+spec:
+  serviceName: {{ include "scale-kg.fullname" . }}-hugegraph-hstore
+  replicas: {{ .Values.hugegraph.hstore.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: hugegraph-hstore
+  template:
+    metadata:
+      labels:
+        {{- include "scale-kg.labels" . | nindent 8 }}
+        app.kubernetes.io/component: hugegraph-hstore
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+                  app.kubernetes.io/component: hugegraph-hstore
+              topologyKey: topology.kubernetes.io/zone
+      containers:
+        - name: hugegraph-hstore
+          image: {{ .Values.hugegraph.hstore.image }}
+          ports:
+            - name: store
+              containerPort: {{ .Values.hugegraph.hstore.port }}
+            - name: raft
+              containerPort: {{ .Values.hugegraph.hstore.raftPort }}
+          env:
+            - name: PD_PEERS
+              value: "{{ include "scale-kg.fullname" . }}-hugegraph-pd-0.{{ include "scale-kg.fullname" . }}-hugegraph-pd:{{ .Values.hugegraph.pd.port }}"
+            - name: RAFT_REPLICATION_FACTOR
+              value: {{ .Values.hugegraph.hstore.raftReplicationFactor | quote }}
+            - name: PARTITION_STRATEGY
+              value: "domain,bucket_16"
+          volumeMounts:
+            - name: hstore-data
+              mountPath: /hugegraph-store/storage
+  volumeClaimTemplates:
+    - metadata:
+        name: hstore-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.hugegraph.hstore.storageClassName }}
+        resources:
+          requests:
+            storage: {{ .Values.hugegraph.hstore.storageSize }}

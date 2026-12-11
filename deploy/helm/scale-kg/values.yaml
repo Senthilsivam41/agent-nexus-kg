@@ -1,0 +1,84 @@
+namespace: scale-kg
+
+image:
+  repository: ghcr.io/senthilsivam41/scale-kg-api
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+api:
+  replicas: 3
+  backend: hugegraph
+  port: 8000
+  grpcPort: 50051
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 65
+  pdb:
+    minAvailable: 2
+
+ingestor:
+  enabled: true
+  replicas: 2
+  kafkaBootstrapServers: "kafka-headless.kafka.svc.cluster.local:9092"
+  kafkaTopic: "scale-kg.graph-events"
+  kafkaGroupId: "scale-kg-ingestor"
+  supernodeDegreeThreshold: 1000
+
+hugegraph:
+  pd:
+    replicas: 3
+    image: apache/hugegraph-pd:1.5.0
+    port: 8686
+    raftPort: 8610
+    storageSize: 20Gi
+    storageClassName: gp3-encrypted
+  hstore:
+    replicas: 3
+    raftReplicationFactor: 3
+    image: apache/hugegraph-store:1.5.0
+    port: 8500
+    raftPort: 8510
+    storageSize: 500Gi
+    storageClassName: gp3-encrypted
+
+snapshots:
+  enabled: true
+  schedule: "0 2 * * *"
+  objectStoreUri: "s3://scale-kg-snapshots/production"
+  retentionDays: 30
+
+security:
+  tls:
+    enabled: true
+    secretName: scale-kg-tls
+    minVersion: TLSv1.2
+  oidc:
+    enabled: true
+    issuer: "https://login.microsoftonline.com/tenant-id/v2.0"
+    audience: "api://scale-kg"
+  rbac:
+    enabled: true
+  ingress:
+    enabled: true
+    className: nginx
+    host: kg.internal.example.com
+
+observability:
+  otel:
+    serviceName: scale-kg
+    otlpEndpoint: "http://otel-collector.observability.svc.cluster.local:4318"
+  prometheus:
+    serviceMonitorEnabled: true
+    scrapeInterval: 15s
+  langfuse:
+    host: ""
+  slowQueryThresholdMs: 100

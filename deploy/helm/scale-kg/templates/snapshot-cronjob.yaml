@@ -1,0 +1,28 @@
+{{- if .Values.snapshots.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-snapshot
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: snapshot
+spec:
+  schedule: {{ .Values.snapshots.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: snapshot-runner
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              command: ["python", "-m", "scale_kg.cli", "generate", "--preset", "micro"]
+              env:
+                - name: SNAPSHOT_OBJECT_STORE_URI
+                  value: {{ .Values.snapshots.objectStoreUri | quote }}
+                - name: SNAPSHOT_RETENTION_DAYS
+                  value: {{ .Values.snapshots.retentionDays | quote }}
+{{- end }}

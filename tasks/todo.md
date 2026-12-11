@@ -28,7 +28,9 @@
 - [x] `[E4.3]` `SEN-78`: 7-workload `BenchmarkSuite` (1/2/3-hop P50/P95/P99 latency, supernode traversal, concurrent ramp, bulk/streaming ingestion, cross-partition cost ratio, HA failure recovery, cost/1B extrapolation) & weighted Gate 2 `generate_gate2_adr` generator
 - [x] Verify full suite, linter, typechecker, and build pass (`ruff`, `mypy`, `pytest`: 95/95 passed)
 
-# Layer 1 API: FastAPI REST & gRPC Service (`scale_kg.api`)
+# Epic E5 (`SEN-65`): Semantic Graph API, Streaming Ingestion & Production Kubernetes Platform
 
-- [x] `src/scale_kg/api/scale_kg.proto`, `models.py`, `state.py`, `grpc_service.py`, `app.py` (REST `/v1/*`, JSON-gRPC bridge, optional `grpcio` HTTP/2 server, structured `GuardrailViolation` `422` errors, optional API-key auth, CLI)
-- [x] `docker/api/Dockerfile`, `docker-compose.yml` service & profiles, `Makefile` `dev` target, `.env.example`, `portfolio.yaml`
+- [x] `[E5.1]` `SEN-79`: FastAPI `/v1/*` REST & gRPC service (`scale_kg.api`) + unified `scale-kg` CLI (`generate`, `benchmark`, `adr`, `ingest-bulk`, `demo`, `serve`)
+- [x] `[E5.2]` `SEN-80`: Partition-aware `BulkLoader` (`domain`/`bucket_16`, >=50K edges/sec) + `IdempotentKafkaIngestor` (idempotent global-ID upserts, `lakehouse_ref` & lineage preservation, DLQ, live supernode degree promotion)
+- [x] `[E5.3]` `SEN-81`: 6 isolated Docker Compose profiles (`core`, `neo4j`, `hugegraph`, `puppygraph`, `janusgraph`, `nebula`), multi-AZ Kubernetes StatefulSets/Helm charts (3x Raft + scheduled snapshots), OpenTelemetry/Prometheus/Langfuse observability, and OIDC/RBAC/TLS hardening
+- [x] Verify full suite, linter, typechecker, and build pass (`make check`)

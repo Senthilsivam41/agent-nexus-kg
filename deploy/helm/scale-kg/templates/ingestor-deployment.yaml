@@ -1,0 +1,34 @@
+{{- if .Values.ingestor.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "scale-kg.fullname" . }}-ingestor
+  labels:
+    {{- include "scale-kg.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kafka-ingestor
+spec:
+  replicas: {{ .Values.ingestor.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: kafka-ingestor
+  template:
+    metadata:
+      labels:
+        {{- include "scale-kg.labels" . | nindent 8 }}
+        app.kubernetes.io/component: kafka-ingestor
+    spec:
+      containers:
+        - name: kafka-ingestor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          command: ["python", "-m", "scale_kg.cli", "ingest-bulk", "--preset", "micro"]
+          env:
+            - name: SCALE_KG_KAFKA_BOOTSTRAP_SERVERS
+              value: {{ .Values.ingestor.kafkaBootstrapServers | quote }}
+            - name: SCALE_KG_KAFKA_TOPIC
+              value: {{ .Values.ingestor.kafkaTopic | quote }}
+            - name: SCALE_KG_KAFKA_GROUP_ID
+              value: {{ .Values.ingestor.kafkaGroupId | quote }}
+            - name: SCALE_KG_SUPERNODE_DEGREE_THRESHOLD
+              value: {{ .Values.ingestor.supernodeDegreeThreshold | quote }}
+{{- end }}

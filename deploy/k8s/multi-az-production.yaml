@@ -1,0 +1,210 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scale-kg
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scale-kg-hugegraph-pd
+  namespace: scale-kg
+  labels:
+    app.kubernetes.io/name: scale-kg
+    app.kubernetes.io/component: hugegraph-pd
+spec:
+  serviceName: scale-kg-hugegraph-pd
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hugegraph-pd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scale-kg
+        app.kubernetes.io/component: hugegraph-pd
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: hugegraph-pd
+              topologyKey: topology.kubernetes.io/zone
+      containers:
+        - name: hugegraph-pd
+          image: apache/hugegraph-pd:1.5.0
+          ports:
+            - name: pd
+              containerPort: 8686
+            - name: raft
+              containerPort: 8610
+          env:
+            - name: RAFT_REPLICATION_FACTOR
+              value: "3"
+          volumeMounts:
+            - name: pd-data
+              mountPath: /hugegraph-pd/pd_data
+  volumeClaimTemplates:
+    - metadata:
+        name: pd-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3-encrypted
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scale-kg-hugegraph-hstore
+  namespace: scale-kg
+  labels:
+    app.kubernetes.io/name: scale-kg
+    app.kubernetes.io/component: hugegraph-hstore
+spec:
+  serviceName: scale-kg-hugegraph-hstore
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hugegraph-hstore
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scale-kg
+        app.kubernetes.io/component: hugegraph-hstore
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: hugegraph-hstore
+              topologyKey: topology.kubernetes.io/zone
+      containers:
+        - name: hugegraph-hstore
+          image: apache/hugegraph-store:1.5.0
+          ports:
+            - name: store
+              containerPort: 8500
+            - name: raft
+              containerPort: 8510
+          env:
+            - name: RAFT_REPLICATION_FACTOR
+              value: "3"
+            - name: PARTITION_STRATEGY
+              value: "domain,bucket_16"
+          volumeMounts:
+            - name: hstore-data
+              mountPath: /hugegraph-store/storage
+  volumeClaimTemplates:
+    - metadata:
+        name: hstore-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3-encrypted
+        resources:
+          requests:
+            storage: 500Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scale-kg-api
+  namespace: scale-kg
+  labels:
+    app.kubernetes.io/name: scale-kg
+    app.kubernetes.io/component: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scale-kg
+        app.kubernetes.io/component: api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+      containers:
+        - name: scale-kg-api
+          image: ghcr.io/senthilsivam41/scale-kg-api:0.1.0
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: grpc
+              containerPort: 50051
+          env:
+            - name: SCALE_KG_BACKEND
+              value: "hugegraph"
+            - name: OTEL_SERVICE_NAME
+              value: "scale-kg"
+            - name: SCALE_KG_TLS_CERT
+              value: "/etc/scale-kg/tls/tls.crt"
+            - name: SCALE_KG_TLS_KEY
+              value: "/etc/scale-kg/tls/tls.key"
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: scale-kg-api
+  namespace: scale-kg
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: scale-kg-api
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: scale-kg-snapshot
+  namespace: scale-kg
+  labels:
+    app.kubernetes.io/name: scale-kg
+    app.kubernetes.io/component: snapshot
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: snapshot-runner
+              image: ghcr.io/senthilsivam41/scale-kg-api:0.1.0
+              command: ["python", "-m", "scale_kg.cli", "generate", "--preset", "micro"]
+              env:
+                - name: SNAPSHOT_OBJECT_STORE_URI
+                  value: "s3://scale-kg-snapshots/production"
