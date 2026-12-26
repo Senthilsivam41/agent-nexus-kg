@@ -5,6 +5,7 @@ from scale_kg.lakehouse.store import (
     LakehouseContentStore,
     LakehouseDocument,
     LakehouseStats,
+    LakehouseStore,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "LakehouseContentStore",
     "LakehouseDocument",
     "LakehouseStats",
+    "LakehouseStore",
 ]

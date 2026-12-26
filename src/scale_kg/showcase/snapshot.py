@@ -257,9 +257,9 @@ def _default_switch_adapters() -> list[Literal["in_memory", "iceberg_puppygraph"
 class AdapterSwitchRequest(BaseModel):
     """Live simulation request comparing 1-2 adapters on a Golden Query."""
 
-    query_id: Literal["GQ-01", "GQ-02", "GQ-03", "GQ-04", "GQ-05", "GQ-06", "GQ-07"] = (
-        "GQ-03"
-    )
+    query_id: Literal[
+        "GQ-01", "GQ-02", "GQ-03", "GQ-04", "GQ-05", "GQ-06", "GQ-07", "GQ-08"
+    ] = "GQ-03"
     adapters: list[Literal["in_memory", "iceberg_puppygraph"]] = Field(
         default_factory=_default_switch_adapters,
         min_length=1,

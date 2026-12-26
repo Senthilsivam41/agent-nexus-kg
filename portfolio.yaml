@@ -34,6 +34,9 @@ spec:
         - /v1/lakehouse/slices
         - /v1/directory/aliases
         - /v1/directory/resolve/{entity_id}
+        - /v1/context/traces
+        - /v1/context/precedents
+        - /v1/context/decisions/{decision_id}/explain
         - /metrics
     grpc:
       protocol: grpc

@@ -31,10 +31,14 @@ CONTENT_BEARING_ENTITY_TYPES: frozenset[str] = frozenset(
         "file",
         "blob",
         "artifact",
+        "decision",
+        "tool_call",
     }
 )
 
-DERIVED_EDGE_TYPES: frozenset[str] = frozenset({"SIMILAR_TO", "INDIRECTLY_USES"})
+DERIVED_EDGE_TYPES: frozenset[str] = frozenset(
+    {"SIMILAR_TO", "INDIRECTLY_USES", "PRECEDENT_FOR"}
+)
 
 
 class GuardrailViolationError(ValueError):

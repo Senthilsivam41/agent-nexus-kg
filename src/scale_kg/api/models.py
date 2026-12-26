@@ -170,3 +170,14 @@ class BenchmarkRunResponse(BaseModel):
     suite_result: BenchmarkSuiteResult
     scorecards: list[EngineScorecard]
     adr_markdown: str | None = None
+
+
+class IngestDecisionTraceResponse(BaseModel):
+    """Response confirming ingestion of a DecisionTraceEventV1 envelope."""
+
+    decision_id: str
+    events_emitted: int
+    nodes_upserted: int
+    edges_upserted: int
+    embeddings_indexed: int
+    dead_lettered: int

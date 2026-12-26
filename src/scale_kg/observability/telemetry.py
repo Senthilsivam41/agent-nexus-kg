@@ -10,13 +10,14 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
+from scale_kg.core.models import PrecedentRequest, PrecedentResponse
 from scale_kg.routing.hybrid_rag import HybridRAGResult
 
 __all__ = [
@@ -152,12 +153,16 @@ class MetricsRegistry:
                 "scale_kg_guardrail_violations_total": "Total Lean Graph and traversal guardrail violations.",
                 "scale_kg_supernode_promotions_total": "Total runtime supernode bucket promotions triggered.",
                 "scale_kg_kafka_duplicates_skipped_total": "Total duplicate Kafka events suppressed by idempotency.",
+                "scale_kg_context_traces_ingested_total": "Total decision trace events ingested into Domain.CONTEXT.",
+                "scale_kg_context_precedent_queries_total": "Total precedent retrieval queries executed.",
+                "scale_kg_context_explain_queries_total": "Total decision explanation queries executed.",
             }
         )
         self._histogram_help.update(
             {
                 "scale_kg_traversal_duration_seconds": "Graph traversal execution latency in seconds.",
                 "scale_kg_hybrid_rag_duration_seconds": "Hybrid Vector+KG+Lakehouse retrieval latency in seconds.",
+                "scale_kg_context_precedent_duration_seconds": "Context Graph precedent retrieval latency in seconds.",
             }
         )
 
@@ -410,6 +415,76 @@ class ScaleKGTelemetry:
         self._pending_langfuse.append(trace)
         self.metrics.observe_histogram(
             "scale_kg_hybrid_rag_duration_seconds",
+            total_ms / 1000.0,
+        )
+        return trace
+
+    def correlate_decision_traces(
+        self,
+        span: SpanRecord,
+        *,
+        otel_trace_ids: Sequence[str] = (),
+        langfuse_trace_ids: Sequence[str] = (),
+    ) -> None:
+        """Attach historical decision OTel and Langfuse trace IDs onto an active span."""
+        otel_clean = list(dict.fromkeys(tid for tid in otel_trace_ids if tid))
+        langfuse_clean = list(dict.fromkeys(tid for tid in langfuse_trace_ids if tid))
+        if otel_clean:
+            span.attributes["otel_trace_id"] = otel_clean[0]
+            span.attributes["correlated.otel_trace_ids"] = ",".join(otel_clean)
+        if langfuse_clean:
+            span.attributes["langfuse_trace_id"] = langfuse_clean[0]
+            span.attributes["correlated.langfuse_trace_ids"] = ",".join(langfuse_clean)
+
+    def record_precedent_trace(
+        self,
+        request: PrecedentRequest,
+        response: PrecedentResponse,
+        *,
+        trace_id: str | None = None,
+    ) -> LangfuseRetrievalTrace:
+        """Record a Langfuse trace correlating precedent results to historical traces."""
+        otel_ids = list(
+            dict.fromkeys(
+                p.otel_trace_id for p in response.precedents if p.otel_trace_id
+            )
+        )
+        lf_ids = list(
+            dict.fromkeys(
+                p.langfuse_trace_id for p in response.precedents if p.langfuse_trace_id
+            )
+        )
+        total_ms = float(
+            response.stage_timings_ms.get("total", response.query_latency_ms)
+        )
+        metadata: dict[str, str | int | float | bool] = {
+            "tenant_id": request.tenant_id,
+            "domain_scope": request.domain_scope or "",
+            "candidates_scanned": response.candidates_scanned,
+            "aborted": response.aborted,
+            "precedent_count": len(response.precedents),
+        }
+        if otel_ids:
+            metadata["correlated_otel_trace_ids"] = ",".join(otel_ids)
+        if lf_ids:
+            metadata["correlated_langfuse_trace_ids"] = ",".join(lf_ids)
+        trace = LangfuseRetrievalTrace(
+            trace_id=trace_id or uuid.uuid4().hex,
+            name="scale_kg.context.precedents",
+            query_length=len(request.intent_text) if request.intent_text else 0,
+            seed_ids=list(request.entity_ids),
+            result_entity_ids=[p.decision_id for p in response.precedents],
+            citation_refs=[
+                p.lakehouse_ref for p in response.precedents if p.lakehouse_ref
+            ],
+            stage_timings_ms=dict(response.stage_timings_ms),
+            total_duration_ms=round(total_ms, 4),
+            metadata=metadata,
+        )
+        self._langfuse_traces.append(trace)
+        self._pending_langfuse.append(trace)
+        self.metrics.observe_histogram(
+            "scale_kg_context_precedent_duration_seconds",
             total_ms / 1000.0,
         )
         return trace

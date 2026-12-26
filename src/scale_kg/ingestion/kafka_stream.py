@@ -140,11 +140,11 @@ class InMemoryKafkaConsumer:
 
     def publish(
         self,
-        events: Sequence[GraphChangeEvent | dict[str, Any] | bytes | str],
+        events: Sequence[BaseModel | dict[str, Any] | bytes | str],
     ) -> None:
         """Append events to the in-memory partition log."""
         for item in events:
-            if isinstance(item, GraphChangeEvent):
+            if isinstance(item, BaseModel):
                 self._records.append(item.model_dump(mode="json"))
             else:
                 self._records.append(item)
@@ -263,6 +263,7 @@ class IdempotentKafkaIngestor:
         self._seen_keys: OrderedDict[str, None] = OrderedDict()
         self._entity_versions: dict[str, int] = {}
         self._known_nodes: dict[str, EntityNode] = {}
+        self._bucketed_hubs: set[str] = set(self.bucketer.registry.seeded_ids)
         self._degrees: Counter[str] = Counter()
         self._incident_edges: dict[str, list[RelationshipEdge]] = defaultdict(list)
         self._seen_edge_keys: set[tuple[str, str, str]] = set()
@@ -412,9 +413,7 @@ class IdempotentKafkaIngestor:
     def _rewrite_for_active_supernodes(
         self, edge: RelationshipEdge
     ) -> RelationshipEdge:
-        active_hubs = set(self.bucketer.registry.seeded_ids) | set(
-            self.bucketer.registry.promoted_ids
-        )
+        active_hubs = self._bucketed_hubs | set(self.bucketer.registry.promoted_ids)
         if not active_hubs:
             return edge
         return self.bucketer._rewrite_edge(edge, active_hubs)
@@ -447,6 +446,7 @@ class IdempotentKafkaIngestor:
         bucket_nodes, rewritten_edges, _ = self.bucketer.promote_node(
             hub, list(self._incident_edges.get(logical_id, []))
         )
+        self._bucketed_hubs.add(logical_id)
         self._promoted_supernodes.append(logical_id)
         if self._on_supernode_promoted is not None:
             self._on_supernode_promoted(logical_id)
@@ -510,6 +510,7 @@ class IdempotentKafkaIngestor:
                     if event.aliases:
                         aliases_map[node.id].extend(event.aliases)
                     if self.bucketer.registry.is_supernode(node):
+                        self._bucketed_hubs.add(node.id)
                         b_nodes, b_edges = self.bucketer._build_buckets_for_hub(node)
                         nodes_to_write.extend(b_nodes)
                         edges_to_write.extend(b_edges)

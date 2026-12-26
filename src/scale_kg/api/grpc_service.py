@@ -18,6 +18,7 @@ from scale_kg.api.models import (
     BenchmarkRunResponse,
     DirectoryResolveResponse,
     HealthResponse,
+    IngestDecisionTraceResponse,
     IngestRequest,
     IngestResponse,
     PutDocumentsRequest,
@@ -28,7 +29,12 @@ from scale_kg.api.models import (
 )
 from scale_kg.core.guardrails import GuardrailViolationError
 from scale_kg.core.models import (
+    DecisionExplanation,
+    DecisionTraceEventV1,
+    ExplainDecisionRequest,
     GuardrailViolation,
+    PrecedentRequest,
+    PrecedentResponse,
     TraversalRequest,
     TraversalResult,
 )
@@ -39,6 +45,7 @@ from scale_kg.security.auth import (
     AuthenticationError,
     AuthorizationError,
     Permission,
+    Principal,
 )
 
 if TYPE_CHECKING:
@@ -46,6 +53,7 @@ if TYPE_CHECKING:
 
 
 GRPC_SERVICE_NAME = "scale_kg.v1.ScaleKGService"
+CONTEXT_GRAPH_GRPC_SERVICE_NAME = "scale_kg.v1.ContextGraphQueryService"
 
 
 class GrpcStatusCode(IntEnum):
@@ -154,6 +162,9 @@ class ScaleKGGrpcServicer:
             "GetHistoricalSlice": self._rpc_get_historical_slice,
             "RegisterAliases": self._rpc_register_aliases,
             "ResolveEntity": self._rpc_resolve_entity,
+            "IngestDecisionTrace": self._rpc_ingest_decision_trace,
+            "GetPrecedents": self._rpc_get_precedents,
+            "ExplainDecision": self._rpc_explain_decision,
         }
 
     @property
@@ -166,7 +177,8 @@ class ScaleKGGrpcServicer:
         metadata: Mapping[str, str] | None,
         *,
         permission: Permission | None = None,
-    ) -> None:
+        tenant_id: str | None = None,
+    ) -> Principal:
         meta = _normalize_metadata(metadata)
         try:
             principal = self.state.authenticator.authenticate(
@@ -180,6 +192,12 @@ class ScaleKGGrpcServicer:
                 self.state.authenticator.authorize(principal, permission)
             except AuthorizationError as exc:
                 raise GrpcRpcError(GrpcStatusCode.PERMISSION_DENIED, str(exc)) from exc
+        if tenant_id is not None:
+            try:
+                self.state.authenticator.enforce_tenant(principal, tenant_id)
+            except AuthorizationError as exc:
+                raise GrpcRpcError(GrpcStatusCode.PERMISSION_DENIED, str(exc)) from exc
+        return principal
 
     async def _run_guarded(
         self,
@@ -188,9 +206,10 @@ class ScaleKGGrpcServicer:
         metadata: Mapping[str, str] | None,
         require_auth: bool = True,
         permission: Permission | None = None,
+        tenant_id: str | None = None,
     ) -> _ResultT:
         if require_auth:
-            self._enforce_auth(metadata, permission=permission)
+            self._enforce_auth(metadata, permission=permission, tenant_id=tenant_id)
         try:
             result = fn()
             if inspect.isawaitable(result):
@@ -198,6 +217,8 @@ class ScaleKGGrpcServicer:
             return cast(_ResultT, result)
         except GrpcRpcError:
             raise
+        except AuthorizationError as exc:
+            raise GrpcRpcError(GrpcStatusCode.PERMISSION_DENIED, str(exc)) from exc
         except GuardrailViolationError as exc:
             raise GrpcRpcError(
                 GrpcStatusCode.INVALID_ARGUMENT,
@@ -364,6 +385,79 @@ class ScaleKGGrpcServicer:
             permission=Permission.DIRECTORY_READ,
         )
 
+    async def IngestDecisionTrace(
+        self,
+        request: DecisionTraceEventV1 | Mapping[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> IngestDecisionTraceResponse:
+        """RPC IngestDecisionTrace."""
+        tenant_id: str | None = (
+            request.tenant_id
+            if isinstance(request, DecisionTraceEventV1)
+            else (
+                str(request["tenant_id"])
+                if isinstance(request.get("tenant_id"), str)
+                else None
+            )
+        )
+        return await self._run_guarded(
+            lambda: self.state.ingest_decision_trace(
+                _coerce_model(request, DecisionTraceEventV1)
+            ),
+            metadata=metadata,
+            permission=Permission.GRAPH_WRITE,
+            tenant_id=tenant_id,
+        )
+
+    async def GetPrecedents(
+        self,
+        request: PrecedentRequest | Mapping[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> PrecedentResponse:
+        """RPC GetPrecedents."""
+        tenant_id: str | None = (
+            request.tenant_id
+            if isinstance(request, PrecedentRequest)
+            else (
+                str(request["tenant_id"])
+                if isinstance(request.get("tenant_id"), str)
+                else None
+            )
+        )
+        return await self._run_guarded(
+            lambda: self.state.get_precedents(_coerce_model(request, PrecedentRequest)),
+            metadata=metadata,
+            permission=Permission.GRAPH_READ,
+            tenant_id=tenant_id,
+        )
+
+    async def ExplainDecision(
+        self,
+        request: ExplainDecisionRequest | Mapping[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> DecisionExplanation:
+        """RPC ExplainDecision."""
+        tenant_id: str | None = (
+            request.tenant_id
+            if isinstance(request, ExplainDecisionRequest)
+            else (
+                str(request["tenant_id"])
+                if isinstance(request.get("tenant_id"), str)
+                else None
+            )
+        )
+        return await self._run_guarded(
+            lambda: self.state.explain_decision(
+                _coerce_model(request, ExplainDecisionRequest)
+            ),
+            metadata=metadata,
+            permission=Permission.GRAPH_READ,
+            tenant_id=tenant_id,
+        )
+
     async def _rpc_check_health(
         self, payload: dict[str, Any], metadata: Mapping[str, str] | None
     ) -> HealthResponse:
@@ -418,6 +512,21 @@ class ScaleKGGrpcServicer:
         self, payload: dict[str, Any], metadata: Mapping[str, str] | None
     ) -> DirectoryResolveResponse:
         return await self.ResolveEntity(payload, metadata=metadata)
+
+    async def _rpc_ingest_decision_trace(
+        self, payload: dict[str, Any], metadata: Mapping[str, str] | None
+    ) -> IngestDecisionTraceResponse:
+        return await self.IngestDecisionTrace(payload, metadata=metadata)
+
+    async def _rpc_get_precedents(
+        self, payload: dict[str, Any], metadata: Mapping[str, str] | None
+    ) -> PrecedentResponse:
+        return await self.GetPrecedents(payload, metadata=metadata)
+
+    async def _rpc_explain_decision(
+        self, payload: dict[str, Any], metadata: Mapping[str, str] | None
+    ) -> DecisionExplanation:
+        return await self.ExplainDecision(payload, metadata=metadata)
 
     async def dispatch_json_rpc(
         self,
@@ -559,6 +668,36 @@ class ScaleKGGrpcClient:
             )
         )
 
+    async def ingest_decision_trace(
+        self,
+        event: DecisionTraceEventV1 | dict[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> IngestDecisionTraceResponse:
+        return IngestDecisionTraceResponse.model_validate(
+            await self.call("IngestDecisionTrace", event, metadata=metadata)
+        )
+
+    async def get_precedents(
+        self,
+        request: PrecedentRequest | dict[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> PrecedentResponse:
+        return PrecedentResponse.model_validate(
+            await self.call("GetPrecedents", request, metadata=metadata)
+        )
+
+    async def explain_decision(
+        self,
+        request: ExplainDecisionRequest | dict[str, Any],
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> DecisionExplanation:
+        return DecisionExplanation.model_validate(
+            await self.call("ExplainDecision", request, metadata=metadata)
+        )
+
 
 def create_grpc_aio_server(
     servicer: ScaleKGGrpcServicer,
@@ -579,6 +718,7 @@ def create_grpc_aio_server(
         GrpcStatusCode.OK: grpc_mod.StatusCode.OK,
         GrpcStatusCode.INVALID_ARGUMENT: grpc_mod.StatusCode.INVALID_ARGUMENT,
         GrpcStatusCode.NOT_FOUND: grpc_mod.StatusCode.NOT_FOUND,
+        GrpcStatusCode.PERMISSION_DENIED: grpc_mod.StatusCode.PERMISSION_DENIED,
         GrpcStatusCode.INTERNAL: grpc_mod.StatusCode.INTERNAL,
         GrpcStatusCode.UNAVAILABLE: grpc_mod.StatusCode.UNAVAILABLE,
         GrpcStatusCode.UNAUTHENTICATED: grpc_mod.StatusCode.UNAUTHENTICATED,
@@ -617,7 +757,13 @@ def create_grpc_aio_server(
     generic_handler = grpc_mod.method_handlers_generic_handler(
         GRPC_SERVICE_NAME, rpc_method_handlers
     )
+    context_handlers = {
+        name: _make_handler(name) for name in ("GetPrecedents", "ExplainDecision")
+    }
+    context_generic_handler = grpc_mod.method_handlers_generic_handler(
+        CONTEXT_GRAPH_GRPC_SERVICE_NAME, context_handlers
+    )
     server = grpc_mod.aio.server()
-    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_generic_rpc_handlers((generic_handler, context_generic_handler))
     server.add_insecure_port(f"{host}:{port}")
     return server

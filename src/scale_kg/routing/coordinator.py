@@ -50,6 +50,14 @@ DEFAULT_DERIVED_EDGE_RULES: tuple[DerivedEdgeRule, ...] = (
         first_edge_types=["USES", "DEPENDS_ON"],
         second_edge_types=["DEPENDS_ON", "USES", "POWERS", "REQUIRES"],
     ),
+    DerivedEdgeRule(
+        name="precedent_for_shared_context",
+        derived_edge_type="PRECEDENT_FOR",
+        pattern="shared_neighbor",
+        first_edge_types=["CONSULTED", "GOVERNED_BY"],
+        second_edge_types=["CONSULTED", "GOVERNED_BY"],
+        min_shared_neighbors=1,
+    ),
 )
 
 

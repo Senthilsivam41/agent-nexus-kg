@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from scale_kg.adapters.base import GraphStore, GraphStoreUnavailableError
 from scale_kg.api.grpc_service import (
+    CONTEXT_GRAPH_GRPC_SERVICE_NAME,
     GRPC_SERVICE_NAME,
     GrpcRpcError,
     GrpcStatusCode,
@@ -30,6 +31,7 @@ from scale_kg.api.models import (
     DirectoryResolveResponse,
     GuardrailErrorResponse,
     HealthResponse,
+    IngestDecisionTraceResponse,
     IngestRequest,
     IngestResponse,
     NeighborsResponse,
@@ -48,8 +50,13 @@ from scale_kg.api.state import (
 from scale_kg.config import ScaleKGConfig
 from scale_kg.core.guardrails import GuardrailViolationError
 from scale_kg.core.models import (
+    DecisionExplanation,
+    DecisionTraceEventV1,
     Domain,
     EntityNode,
+    ExplainDecisionRequest,
+    PrecedentRequest,
+    PrecedentResponse,
     TraversalRequest,
     TraversalResult,
 )
@@ -169,6 +176,15 @@ def create_app(
             error="graph_store_unavailable", detail=str(exc)
         ).model_dump(mode="json")
         return JSONResponse(status_code=503, content=body)
+
+    @app.exception_handler(AuthorizationError)
+    async def _authorization_error_handler(
+        _request: Request, exc: Exception
+    ) -> JSONResponse:
+        body = ApiErrorResponse(error="forbidden", detail=str(exc)).model_dump(
+            mode="json"
+        )
+        return JSONResponse(status_code=403, content=body)
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: Exception) -> JSONResponse:
@@ -392,6 +408,80 @@ def create_app(
         """Canonicalize an entity ID/alias and resolve its owning Domain shard."""
         return state.resolve_entity(entity_id)
 
+    @protected.post(
+        "/context/traces",
+        response_model=IngestDecisionTraceResponse,
+        tags=["context"],
+    )
+    async def ingest_context_trace(
+        event: DecisionTraceEventV1,
+        x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> IngestDecisionTraceResponse:
+        """Decompose and ingest a DecisionTraceEventV1 into Domain.CONTEXT."""
+        try:
+            principal = state.authenticator.authenticate(
+                x_api_key=x_api_key, authorization=authorization
+            )
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        state.authenticator.authorize(principal, Permission.GRAPH_WRITE)
+        state.authenticator.enforce_tenant(principal, event.tenant_id)
+        return await state.ingest_decision_trace(event)
+
+    @protected.post(
+        "/context/precedents",
+        response_model=PrecedentResponse,
+        tags=["context"],
+    )
+    async def get_context_precedents(
+        request: PrecedentRequest,
+        x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> PrecedentResponse:
+        """Retrieve ranked historical decision precedents with tenant isolation."""
+        try:
+            principal = state.authenticator.authenticate(
+                x_api_key=x_api_key, authorization=authorization
+            )
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        state.authenticator.authorize(principal, Permission.GRAPH_READ)
+        state.authenticator.enforce_tenant(principal, request.tenant_id)
+        return await state.get_precedents(request)
+
+    @protected.get(
+        "/context/decisions/{decision_id:path}/explain",
+        response_model=DecisionExplanation,
+        tags=["context"],
+    )
+    async def explain_context_decision(
+        decision_id: str,
+        tenant_id: Annotated[str | None, Query()] = None,
+        lineage_depth: Annotated[int, Query(ge=1, le=4)] = 2,
+        x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> DecisionExplanation:
+        """Return causal subgraph, HITL rationales, and hydrated payload for a decision."""
+        try:
+            principal = state.authenticator.authenticate(
+                x_api_key=x_api_key, authorization=authorization
+            )
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        state.authenticator.authorize(principal, Permission.GRAPH_READ)
+        resolved_tenant = tenant_id or principal.tenant
+        if not resolved_tenant:
+            raise ValueError("Query parameter 'tenant_id' is required.")
+        state.authenticator.enforce_tenant(principal, resolved_tenant)
+        return await state.explain_decision(
+            ExplainDecisionRequest(
+                tenant_id=resolved_tenant,
+                decision_id=decision_id,
+                lineage_depth=lineage_depth,
+            )
+        )
+
     app.include_router(protected)
 
     def _grpc_error_response(err: GrpcRpcError) -> JSONResponse:
@@ -409,6 +499,7 @@ def create_app(
         )
 
     @app.post(f"/{GRPC_SERVICE_NAME}/{{rpc_method}}", tags=["grpc"])
+    @app.post(f"/{CONTEXT_GRAPH_GRPC_SERVICE_NAME}/{{rpc_method}}", tags=["grpc"])
     async def grpc_json_bridge(rpc_method: str, request: Request) -> JSONResponse:
         """Invoke ``scale_kg.v1.ScaleKGService`` unary RPCs over HTTP JSON-gRPC."""
         raw_body = await request.body()

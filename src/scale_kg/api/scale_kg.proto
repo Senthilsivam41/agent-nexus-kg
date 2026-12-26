@@ -14,6 +14,13 @@ service ScaleKGService {
   rpc GetHistoricalSlice(GetHistoricalSliceRequest) returns (HistoricalGraphSlice);
   rpc RegisterAliases(RegisterAliasesRequest) returns (RegisterAliasesResponse);
   rpc ResolveEntity(ResolveEntityRequest) returns (ResolveEntityResponse);
+  rpc GetPrecedents(GetPrecedentsRequest) returns (GetPrecedentsResponse);
+  rpc ExplainDecision(ExplainDecisionRequest) returns (ExplainDecisionResponse);
+}
+
+service ContextGraphQueryService {
+  rpc GetPrecedents(GetPrecedentsRequest) returns (GetPrecedentsResponse);
+  rpc ExplainDecision(ExplainDecisionRequest) returns (ExplainDecisionResponse);
 }
 
 message HealthCheckRequest {}
@@ -297,4 +304,70 @@ message ResolveEntityResponse {
   string domain = 3;
   CanonicalEntityId parsed = 4;
   DirectoryStats stats = 5;
+}
+
+message GetPrecedentsRequest {
+  string tenant_id = 1;
+  string domain_scope = 2;
+  string intent_text = 3;
+  repeated float intent_embedding = 4;
+  repeated string entity_ids = 5;
+  repeated string policy_ids = 6;
+  int32 time_window_days = 7;          // Default: 180
+  int32 max_hops = 8;                  // Clamped <= 3
+  int32 max_fanout = 9;                // Clamped <= 200
+  int32 top_k = 10;                    // Default: 5
+  bool include_overridden = 11;
+  bool include_superseded = 12;
+  bool hydrate_payloads = 13;
+}
+
+message PrecedentRecord {
+  string decision_id = 1;
+  string action_type = 2;
+  string status = 3;
+  string summary_text = 4;
+  double composite_score = 5;
+  int64 ts_epoch = 6;
+  string lakehouse_ref = 7;
+  repeated string matched_entity_ids = 8;
+  repeated string policy_states = 9;
+  repeated string hitl_rationales = 10;
+  bool was_overridden = 11;
+  string otel_trace_id = 12;
+  string langfuse_trace_id = 13;
+  string hydrated_payload = 14;
+}
+
+message GetPrecedentsResponse {
+  repeated PrecedentRecord precedents = 1;
+  int32 candidates_scanned = 2;
+  int32 query_latency_ms = 3;
+  bool aborted = 4;
+  GuardrailViolation violation = 5;
+}
+
+message ExplainDecisionRequest {
+  string tenant_id = 1;
+  string decision_id = 2;
+  int32 lineage_depth = 3;             // Default: 2, clamped <= 4
+}
+
+message ExplainDecisionResponse {
+  string decision_id = 1;
+  string tenant_id = 2;
+  EntityNode decision = 3;
+  EntityNode trigger = 4;
+  repeated EntityNode policies = 5;
+  repeated EntityNode actors = 6;
+  repeated EntityNode tool_calls = 7;
+  repeated EntityNode consulted_entities = 8;
+  repeated EntityNode upstream_decisions = 9;
+  repeated EntityNode superseded_by = 10;
+  repeated RelationshipEdge edges = 11;
+  repeated string hitl_rationales = 12;
+  string hydrated_payload = 13;
+  string otel_trace_id = 14;
+  string langfuse_trace_id = 15;
+  int32 query_latency_ms = 16;
 }

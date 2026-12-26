@@ -66,7 +66,7 @@ class TestE42GoldenRegressionSuite:
         )
         bucketed_report.assert_parity()
         assert len(bucketed_report.adapters_tested) == 3
-        assert bucketed_report.queries_run == 7
+        assert bucketed_report.queries_run == 8
 
         all_tier1_stores: dict[str, GraphStore] = {
             **bucketed_stores,
@@ -77,7 +77,7 @@ class TestE42GoldenRegressionSuite:
         )
         tier1_report.assert_parity()
         assert len(tier1_report.adapters_tested) == 4
-        assert tier1_report.queries_run == 7
+        assert tier1_report.queries_run == 8
 
 
 @pytest.mark.asyncio

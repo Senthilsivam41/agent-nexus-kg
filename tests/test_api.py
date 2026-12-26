@@ -119,6 +119,7 @@ class TestScaleKGAPI:
                     "knowledge",
                     "technology",
                     "product",
+                    "context",
                 }
 
                 stats_resp = await client.get("/v1/stats")

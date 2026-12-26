@@ -9,6 +9,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from scale_kg.core.guardrails import CONTENT_BEARING_ENTITY_TYPES
 from scale_kg.core.models import Domain, EntityNode, RelationshipEdge
 from scale_kg.core.supernode import SupernodeBucketer
 
@@ -76,6 +77,7 @@ _DOMAIN_ENTITY_TYPES: dict[Domain, tuple[str, ...]] = {
     Domain.TECHNOLOGY: ("Library", "Service", "Framework"),
     Domain.PRODUCT: ("Product", "Module", "Capability"),
     Domain.KNOWLEDGE: ("Document", "Concept", "Runbook"),
+    Domain.CONTEXT: ("Decision", "Trigger", "Tool_Call"),
 }
 
 _INTRA_EDGE_TYPES: dict[Domain, tuple[str, ...]] = {
@@ -83,21 +85,30 @@ _INTRA_EDGE_TYPES: dict[Domain, tuple[str, ...]] = {
     Domain.TECHNOLOGY: ("DEPENDS_ON", "INTEGRATES_WITH"),
     Domain.PRODUCT: ("CONTAINS", "EXTENDS"),
     Domain.KNOWLEDGE: ("CITES", "REFINES"),
+    Domain.CONTEXT: ("INITIATED", "DEPENDS_ON", "EXECUTED"),
 }
 
 _CROSS_EDGE_TYPES: dict[tuple[Domain, Domain], str] = {
     (Domain.CUSTOMER, Domain.TECHNOLOGY): "USES",
     (Domain.CUSTOMER, Domain.PRODUCT): "ADOPTED",
     (Domain.CUSTOMER, Domain.KNOWLEDGE): "AUTHORED",
+    (Domain.CUSTOMER, Domain.CONTEXT): "REFERENCED_IN",
     (Domain.TECHNOLOGY, Domain.PRODUCT): "POWERS",
     (Domain.TECHNOLOGY, Domain.KNOWLEDGE): "DOCUMENTED_IN",
     (Domain.TECHNOLOGY, Domain.CUSTOMER): "SERVES",
+    (Domain.TECHNOLOGY, Domain.CONTEXT): "REFERENCED_IN",
     (Domain.PRODUCT, Domain.KNOWLEDGE): "DESCRIBED_BY",
     (Domain.PRODUCT, Domain.TECHNOLOGY): "BUILT_WITH",
     (Domain.PRODUCT, Domain.CUSTOMER): "LICENSED_TO",
+    (Domain.PRODUCT, Domain.CONTEXT): "REFERENCED_IN",
     (Domain.KNOWLEDGE, Domain.PRODUCT): "COVERS",
     (Domain.KNOWLEDGE, Domain.TECHNOLOGY): "SPECIFIES",
     (Domain.KNOWLEDGE, Domain.CUSTOMER): "TARGETS",
+    (Domain.KNOWLEDGE, Domain.CONTEXT): "REFERENCED_IN",
+    (Domain.CONTEXT, Domain.CUSTOMER): "CONSULTED",
+    (Domain.CONTEXT, Domain.TECHNOLOGY): "CONSULTED",
+    (Domain.CONTEXT, Domain.PRODUCT): "CONSULTED",
+    (Domain.CONTEXT, Domain.KNOWLEDGE): "CONSULTED",
 }
 
 
@@ -181,7 +192,10 @@ class PowerLawGraphGenerator:
         idx: int,
     ) -> EntityNode:
         lakehouse_ref: str | None = None
-        if entity_type.lower() in {"document", "runbook"}:
+        if (
+            entity_type.lower() in CONTENT_BEARING_ENTITY_TYPES
+            or entity_type.lower() == "runbook"
+        ):
             lakehouse_ref = f"s3://scale-kg-lakehouse/{domain.value}/{idx:06d}.parquet"
         return EntityNode(
             id=node_id,
@@ -358,6 +372,7 @@ class PowerLawGraphGenerator:
         # 4. Generate unmaterialized derived edges for write-discipline rejection tests.
         t_peers = nodes_by_domain[Domain.TECHNOLOGY]
         c_peers = nodes_by_domain[Domain.CUSTOMER]
+        ctx_peers = nodes_by_domain[Domain.CONTEXT]
         invalid_derived_edges = [
             RelationshipEdge(
                 source_id=c_peers[0].id,
@@ -374,6 +389,17 @@ class PowerLawGraphGenerator:
                 edge_type="INDIRECTLY_USES",
                 domain=Domain.CUSTOMER,
                 target_domain=Domain.TECHNOLOGY,
+                is_derived=True,
+                materialized_hot_path=False,
+            ),
+            RelationshipEdge(
+                source_id=ctx_peers[0].id if ctx_peers else "context:decision:d1",
+                target_id=ctx_peers[min(1, len(ctx_peers) - 1)].id
+                if ctx_peers
+                else "context:decision:d2",
+                edge_type="PRECEDENT_FOR",
+                domain=Domain.CONTEXT,
+                target_domain=Domain.CONTEXT,
                 is_derived=True,
                 materialized_hot_path=False,
             ),

@@ -2,6 +2,7 @@
 
 from scale_kg.api.app import build_graph_store, create_app, main
 from scale_kg.api.grpc_service import (
+    CONTEXT_GRAPH_GRPC_SERVICE_NAME,
     GRPC_SERVICE_NAME,
     GrpcRpcError,
     GrpcStatusCode,
@@ -17,6 +18,7 @@ from scale_kg.api.models import (
     DirectoryResolveResponse,
     GuardrailErrorResponse,
     HealthResponse,
+    IngestDecisionTraceResponse,
     IngestRequest,
     IngestResponse,
     NeighborItem,
@@ -32,6 +34,7 @@ from scale_kg.api.models import (
 from scale_kg.api.state import ScaleKGApiState
 
 __all__ = [
+    "CONTEXT_GRAPH_GRPC_SERVICE_NAME",
     "GRPC_SERVICE_NAME",
     "ApiErrorResponse",
     "BackendType",
@@ -42,6 +45,7 @@ __all__ = [
     "GrpcStatusCode",
     "GuardrailErrorResponse",
     "HealthResponse",
+    "IngestDecisionTraceResponse",
     "IngestRequest",
     "IngestResponse",
     "NeighborItem",

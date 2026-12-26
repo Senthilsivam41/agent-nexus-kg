@@ -67,7 +67,11 @@ _DEFAULT_PUBLIC_ROUTES: tuple[str, ...] = (
     "/v1/lakehouse/slices",
     "/v1/directory/aliases",
     "/v1/directory/resolve/{entity_id}",
+    "/v1/context/traces",
+    "/v1/context/precedents",
+    "/v1/context/decisions/{decision_id}/explain",
     "/scale_kg.v1.ScaleKGService/{rpc_method}",
+    "/scale_kg.v1.ContextGraphQueryService/{rpc_method}",
 )
 
 
