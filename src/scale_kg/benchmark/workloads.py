@@ -29,9 +29,29 @@ from scale_kg.core.guardrails import (
     GuardrailViolationCode,
     GuardrailViolationError,
 )
-from scale_kg.core.models import Domain, TraversalRequest
+from scale_kg.core.models import (
+    ActorParticipationSpec,
+    ConsultedEntitySpec,
+    DecisionCoreSpec,
+    DecisionLineageSpec,
+    DecisionObservabilitySpec,
+    DecisionTraceEventV1,
+    DecisionTriggerSpec,
+    Domain,
+    PolicyAttachmentSpec,
+    PrecedentRequest,
+    ToolCallSpec,
+    TraversalRequest,
+)
 from scale_kg.core.supernode import SupernodeBucketer
+from scale_kg.ingestion.decision_trace import (
+    DECISION_TRACE_TOPIC,
+    DecisionTraceKafkaBridge,
+)
+from scale_kg.ingestion.kafka_stream import InMemoryKafkaConsumer
 from scale_kg.routing.coordinator import QueryCoordinator
+from scale_kg.routing.hybrid_rag import InMemoryVectorIndex
+from scale_kg.routing.precedent import PrecedentRetriever
 
 
 def compute_percentile(values: list[float], percentile: float) -> float:
@@ -173,6 +193,20 @@ class CostExtrapolationResult(BaseModel):
     degradation_1b_to_10b_ratio: float
 
 
+class ContextGraphWorkloadResult(BaseModel):
+    """Context Graph workload: policy-supernode write amp & precedent retrieval latency."""
+
+    traces_ingested: int
+    physical_edges_written: int
+    edge_write_amplification: float
+    policy_hub_bucketed: bool
+    superseded_excluded: bool
+    queries_run: int
+    precedent_p95_ms: float
+    budget_p95_ms: float
+    within_budget: bool
+
+
 class AdapterBenchmarkResult(BaseModel):
     """Complete 7-workload benchmark report for a single GraphStore adapter."""
 
@@ -185,6 +219,7 @@ class AdapterBenchmarkResult(BaseModel):
     cross_partition: CrossPartitionWorkloadResult
     ha_failure: HAFailureWorkloadResult
     cost_extrapolation: CostExtrapolationResult
+    context_graph: ContextGraphWorkloadResult | None = None
     golden_parity_passed: bool = True
 
 
@@ -632,6 +667,157 @@ def run_cost_extrapolation_workload(
     )
 
 
+async def run_context_graph_workload(
+    store: GraphStore,
+    *,
+    trace_count: int = 12,
+    samples: int = 8,
+    budgets: LatencyBudgetConfig | None = None,
+    enforcer: GuardrailEnforcer | None = None,
+    clear_first: bool = True,
+) -> ContextGraphWorkloadResult:
+    """Measure Decision Trace write amplification, policy bucketing, and precedent P95."""
+    sla = budgets or LatencyBudgetConfig()
+    if clear_first:
+        await store.clear()
+    coordinator = QueryCoordinator(store, enforcer=enforcer)
+    vector_index = InMemoryVectorIndex()
+    consumer = InMemoryKafkaConsumer(topic=DECISION_TRACE_TOPIC)
+    bridge = DecisionTraceKafkaBridge(
+        coordinator,
+        consumer,
+        vector_index=vector_index,
+        enforcer=enforcer,
+        supernode_degree_threshold=100,
+    )
+
+    base_ts = 1_797_500_000
+    events: list[DecisionTraceEventV1] = []
+    for idx in range(max(2, trace_count)):
+        dec_id = f"bench-dec-{idx:04d}"
+        is_superseder = idx == 1
+        lineage = (
+            DecisionLineageSpec(supersedes=["bench-dec-0000"])
+            if is_superseder
+            else DecisionLineageSpec()
+        )
+        angle = (idx % 6) / 6.0
+        emb = [round(1.0 - angle * 0.4, 4), round(angle * 0.6, 4), 0.1]
+        events.append(
+            DecisionTraceEventV1(
+                event_id=f"bench-evt-{idx:04d}",
+                event_version=1,
+                tenant_id="acme-bench",
+                decision=DecisionCoreSpec(
+                    decision_id=dec_id,
+                    domain_scope="refund_exception",
+                    action_type="APPROVE_OUT_OF_WINDOW_REFUND",
+                    status="APPROVED" if idx % 3 != 0 else "OVERRIDDEN",
+                    confidence=0.9,
+                    ts_epoch=base_ts + idx * 60,
+                    summary_text=f"Refund exception #{idx} for enterprise outage SLA breach.",
+                    lakehouse_ref=f"s3://bench-traces/acme-bench/{dec_id}.json.zst",
+                    summary_embedding=emb,
+                ),
+                observability=DecisionObservabilitySpec(
+                    otel_trace_id=f"otel-{idx:04d}",
+                    langfuse_trace_id=f"lf-{idx:04d}",
+                ),
+                trigger=DecisionTriggerSpec(
+                    trigger_id=f"tkt-{idx:04d}",
+                    source_system="zendesk",
+                    session_id=f"sess-{idx:04d}",
+                ),
+                consulted_entities=[
+                    ConsultedEntitySpec(
+                        entity_id=f"customer:account:{idx % 3}",
+                        domain=Domain.CUSTOMER,
+                        role="subject",
+                        relevance_score=0.95,
+                    )
+                ],
+                policies=[
+                    PolicyAttachmentSpec(
+                        policy_id="pol_refund_30d",
+                        version="v2.4",
+                        compliance_state="EXCEPTION_GRANTED",
+                    )
+                ],
+                tool_calls=[
+                    ToolCallSpec(
+                        call_id=f"tc-{idx}",
+                        tool_name="billing.get_invoice",
+                        args_hash=f"sha256:bench{idx}",
+                        seq_no=1,
+                        lakehouse_ref=f"s3://bench-traces/acme-bench/{dec_id}-tc1.json.zst",
+                    )
+                ],
+                actors=[
+                    ActorParticipationSpec(
+                        actor_id="agent_refund_v3",
+                        actor_type="AGENT",
+                        edge_type="DECIDED_BY",
+                    ),
+                    ActorParticipationSpec(
+                        actor_id="vp_support",
+                        actor_type="HUMAN",
+                        edge_type="APPROVED_BY" if idx % 3 != 0 else "OVERRIDDEN_BY",
+                        rationale_short="Verified outage SLA breach.",
+                    ),
+                ],
+                lineage=lineage,
+            )
+        )
+
+    consumer.publish(events)
+    metrics = await bridge.drain(batch_size=50)
+    stats = await store.count_stats()
+
+    retriever = PrecedentRetriever(
+        coordinator=coordinator,
+        vector_index=vector_index,
+        enforcer=enforcer,
+        clock=lambda: float(base_ts + trace_count * 60 + 30),
+    )
+
+    latencies: list[float] = []
+    superseded_excluded = True
+    for i in range(max(1, samples)):
+        req = PrecedentRequest(
+            tenant_id="acme-bench",
+            domain_scope="refund_exception",
+            intent_embedding=[0.95, 0.1, 0.1],
+            entity_ids=[f"customer:account:{i % 3}"],
+            policy_ids=["context:policy:pol_refund_30d:v2.4"],
+            time_window_days=180,
+            top_k=5,
+            include_overridden=True,
+            include_superseded=False,
+            hydrate_payloads=False,
+        )
+        t0 = time.perf_counter()
+        resp = await retriever.get_precedents(req)
+        latencies.append((time.perf_counter() - t0) * 1000.0)
+        if any(
+            p.decision_id == "context:decision:bench-dec-0000" for p in resp.precedents
+        ):
+            superseded_excluded = False
+
+    p95 = compute_percentile(latencies, 95.0)
+    budget = sla.hop_2_p95_ms
+    return ContextGraphWorkloadResult(
+        traces_ingested=len(events),
+        physical_edges_written=metrics.edges_upserted,
+        edge_write_amplification=round(metrics.edges_upserted / len(events), 3),
+        policy_hub_bucketed=stats.bucket_node_count >= 16,
+        superseded_excluded=superseded_excluded,
+        queries_run=len(latencies),
+        precedent_p95_ms=p95,
+        budget_p95_ms=budget,
+        within_budget=p95 <= budget and superseded_excluded,
+    )
+
+
 class BenchmarkSuite:
     """Orchestrates all 7 PoC workloads + Golden Query parity across GraphStore engines."""
 
@@ -712,6 +898,13 @@ class BenchmarkSuite:
                 base_edge_count=len(dataset.edges),
                 budgets=self.budgets,
             )
+            context_graph = await run_context_graph_workload(
+                factory(),
+                trace_count=max(8, self.spec.latency_samples),
+                samples=max(6, self.spec.latency_samples),
+                budgets=self.budgets,
+                enforcer=self.enforcer,
+            )
 
             parity_ok = True
             if golden_report is not None:
@@ -732,6 +925,7 @@ class BenchmarkSuite:
                 cross_partition=cross_partition,
                 ha_failure=ha_failure,
                 cost_extrapolation=cost_extrapolation,
+                context_graph=context_graph,
                 golden_parity_passed=parity_ok,
             )
 

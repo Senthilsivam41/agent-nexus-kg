@@ -26,6 +26,7 @@ class GoldenQuerySpec(BaseModel):
         "filtered_edge",
         "derived_edge",
         "guardrail_bounds",
+        "context_precedent",
     ]
     request: TraversalRequest
     expected_min_nodes: int = 1
@@ -93,6 +94,63 @@ def build_golden_dataset() -> tuple[list[EntityNode], list[RelationshipEdge]]:
             lakehouse_ref="s3://scale-kg-lakehouse/knowledge/runbook.parquet",
             routing_props={"version": 2},
         ),
+        EntityNode(
+            id="context:trigger:zendesk:tkt-88412",
+            domain=Domain.CONTEXT,
+            entity_type="trigger",
+            routing_props={
+                "tenant_id": "acme-finops",
+                "source_system": "zendesk",
+                "ts_epoch": 1797557900,
+            },
+        ),
+        EntityNode(
+            id="context:decision:dec-refund-001",
+            domain=Domain.CONTEXT,
+            entity_type="decision",
+            lakehouse_ref="s3://scale-kg-lakehouse/context/dec-refund-001.parquet",
+            routing_props={
+                "tenant_id": "acme-finops",
+                "domain_scope": "refund_exception",
+                "action_type": "APPROVE_OUT_OF_WINDOW_REFUND",
+                "status": "APPROVED",
+                "ts_epoch": 1797558000,
+            },
+        ),
+        EntityNode(
+            id="context:policy:pol-refund-30d:v2",
+            domain=Domain.CONTEXT,
+            entity_type="policy",
+            routing_props={
+                "tenant_id": "acme-finops",
+                "policy_id": "pol-refund-30d",
+                "version": "v2",
+                "enforcement": "SOFT",
+            },
+        ),
+        EntityNode(
+            id="context:actor:HUMAN:vp-support",
+            domain=Domain.CONTEXT,
+            entity_type="actor",
+            routing_props={
+                "tenant_id": "acme-finops",
+                "actor_type": "HUMAN",
+                "role": "vp_support",
+            },
+        ),
+        EntityNode(
+            id="context:tool_call:dec-refund-001:1",
+            domain=Domain.CONTEXT,
+            entity_type="tool_call",
+            lakehouse_ref="s3://scale-kg-lakehouse/context/dec-refund-001-tc1.parquet",
+            routing_props={
+                "tenant_id": "acme-finops",
+                "tool_name": "billing.get_invoice",
+                "args_hash": "sha256:golden",
+                "result_status": "OK",
+                "seq_no": 1,
+            },
+        ),
     ]
     edges = [
         RelationshipEdge(
@@ -150,6 +208,53 @@ def build_golden_dataset() -> tuple[list[EntityNode], list[RelationshipEdge]]:
             edge_type="DESCRIBED_BY",
             domain=Domain.PRODUCT,
             target_domain=Domain.KNOWLEDGE,
+        ),
+        RelationshipEdge(
+            source_id="context:trigger:zendesk:tkt-88412",
+            target_id="context:decision:dec-refund-001",
+            edge_type="INITIATED",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CONTEXT,
+            routing_props={"ts_epoch": 1797557900},
+        ),
+        RelationshipEdge(
+            source_id="context:decision:dec-refund-001",
+            target_id="context:policy:pol-refund-30d:v2",
+            edge_type="GOVERNED_BY",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CONTEXT,
+            routing_props={
+                "policy_version": "v2",
+                "compliance_state": "EXCEPTION_GRANTED",
+                "ts_epoch": 1797558000,
+            },
+        ),
+        RelationshipEdge(
+            source_id="context:decision:dec-refund-001",
+            target_id="context:actor:HUMAN:vp-support",
+            edge_type="APPROVED_BY",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CONTEXT,
+            routing_props={
+                "ts_epoch": 1797558000,
+                "rationale_short": "Verified P1 SLA breach.",
+            },
+        ),
+        RelationshipEdge(
+            source_id="context:decision:dec-refund-001",
+            target_id="context:tool_call:dec-refund-001:1",
+            edge_type="EXECUTED",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CONTEXT,
+            routing_props={"seq_no": 1},
+        ),
+        RelationshipEdge(
+            source_id="context:decision:dec-refund-001",
+            target_id="customer:org:acme",
+            edge_type="CONSULTED",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CUSTOMER,
+            routing_props={"role": "subject", "relevance_score": 0.96},
         ),
     ]
     return nodes, edges
@@ -272,6 +377,24 @@ FROZEN_GOLDEN_QUERIES: tuple[GoldenQuerySpec, ...] = (
             "technology:lang:python",
             "product:sdk:kinetic",
             "knowledge:doc:arch",
+        ],
+    ),
+    GoldenQuerySpec(
+        query_id="GQ-08",
+        name="context_precedent_cross_domain_2hop",
+        category="context_precedent",
+        request=TraversalRequest(
+            seed_ids=["context:trigger:zendesk:tkt-88412"],
+            max_depth=2,
+        ),
+        expected_min_nodes=6,
+        expected_required_ids=[
+            "context:trigger:zendesk:tkt-88412",
+            "context:decision:dec-refund-001",
+            "context:policy:pol-refund-30d:v2",
+            "context:actor:HUMAN:vp-support",
+            "context:tool_call:dec-refund-001:1",
+            "customer:org:acme",
         ],
     ),
 )

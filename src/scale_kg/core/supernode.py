@@ -9,9 +9,15 @@ from scale_kg.core.models import Domain, EntityNode, RelationshipEdge
 
 BUCKET_SEPARATOR = "::bucket::"
 BUCKET_EDGE_TYPE = "BUCKET_LINK"
-DEFAULT_SEEDED_HUB_TYPES: frozenset[str] = frozenset({"language", "country"})
+DEFAULT_SEEDED_HUB_TYPES: frozenset[str] = frozenset(
+    {"language", "country", "policy", "actor"}
+)
 DEFAULT_SEEDED_HUB_IDS: frozenset[str] = frozenset(
     {"technology:lang:python", "customer:region:india"}
+)
+DEFAULT_SEEDED_HUB_PREFIXES: tuple[str, ...] = (
+    "context:policy:",
+    "context:actor:",
 )
 
 
@@ -31,6 +37,7 @@ class SupernodeRegistry:
         degree_threshold: int = 1000,
         seeded_types: frozenset[str] | set[str] | None = None,
         seeded_ids: frozenset[str] | set[str] | None = None,
+        seeded_prefixes: tuple[str, ...] | list[str] | None = None,
     ) -> None:
         if degree_threshold < 1:
             raise ValueError(f"degree_threshold must be >= 1, got {degree_threshold}.")
@@ -43,6 +50,11 @@ class SupernodeRegistry:
         self.seeded_ids: frozenset[str] = (
             frozenset(seeded_ids) if seeded_ids is not None else DEFAULT_SEEDED_HUB_IDS
         )
+        self.seeded_prefixes: tuple[str, ...] = (
+            tuple(seeded_prefixes)
+            if seeded_prefixes is not None
+            else DEFAULT_SEEDED_HUB_PREFIXES
+        )
         self.promoted_ids: set[str] = set()
 
     def is_supernode(self, node: EntityNode | str, degree: int | None = None) -> bool:
@@ -51,6 +63,8 @@ class SupernodeRegistry:
         if SupernodeBucketer.is_bucket_node_id(node_id):
             return False
         if node_id in self.seeded_ids or node_id in self.promoted_ids:
+            return True
+        if any(node_id.startswith(prefix) for prefix in self.seeded_prefixes):
             return True
         if (
             isinstance(node, EntityNode)

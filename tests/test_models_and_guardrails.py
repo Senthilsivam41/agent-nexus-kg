@@ -21,12 +21,13 @@ from scale_kg.core.models import (
 
 
 class TestDomainAndModels:
-    def test_domain_enum_covers_four_canonical_domains(self) -> None:
+    def test_domain_enum_covers_five_canonical_domains(self) -> None:
         assert [d.value for d in Domain] == [
             "customer",
             "knowledge",
             "technology",
             "product",
+            "context",
         ]
 
     def test_entity_node_and_relationship_edge_defaults(self) -> None:
@@ -146,6 +147,19 @@ class TestLeanGraphWriteDiscipline:
         )
         enforcer.validate_node_write(valid_doc)
 
+        for ctx_type in ("decision", "tool_call"):
+            missing = EntityNode(
+                id=f"context:{ctx_type}:1",
+                domain=Domain.CONTEXT,
+                entity_type=ctx_type,
+            )
+            with pytest.raises(GuardrailViolationError) as exc_ctx:
+                enforcer.validate_node_write(missing)
+            assert (
+                exc_ctx.value.violation.code
+                == GuardrailViolationCode.LEAN_GRAPH_MISSING_LAKEHOUSE_REF
+            )
+
     def test_allows_structural_nodes_without_lakehouse_ref(self) -> None:
         enforcer = GuardrailEnforcer()
         node = EntityNode(
@@ -201,6 +215,20 @@ class TestLeanGraphWriteDiscipline:
             materialized_hot_path=True,
         )
         enforcer.validate_edge_write(materialized)
+
+        precedent_edge = RelationshipEdge(
+            source_id="context:decision:1",
+            target_id="context:decision:2",
+            edge_type="PRECEDENT_FOR",
+            domain=Domain.CONTEXT,
+            target_domain=Domain.CONTEXT,
+        )
+        with pytest.raises(GuardrailViolationError) as exc_prec:
+            enforcer.validate_edge_write(precedent_edge)
+        assert (
+            exc_prec.value.violation.code
+            == GuardrailViolationCode.UNMATERIALIZED_DERIVED_EDGE
+        )
 
     def test_rejects_heavy_payload_keys_on_edge_write(self) -> None:
         enforcer = GuardrailEnforcer()

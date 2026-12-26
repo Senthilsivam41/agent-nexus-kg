@@ -125,3 +125,9 @@ High-degree vertices (e.g., global categories or core shared libraries) are guar
 * **Weeks 13–18 (Production Build):** Multi-AZ Kubernetes Helm/operator deployment, Kafka ingestion, OIDC/TLS hardening.
 * **Weeks 19–22 (GraphRAG Integration):** Kinetic-V agent retrieval integration and groundedness/relevance evaluation.
 * **Weeks 23–24 (Hardening & Go-Live):** Chaos/failover testing, backup restore drills, operational runbooks.
+
+---
+
+## 7. Architecture Decision Records (ADRs)
+
+* **[ADR-002: Context Graph Evolution — Decision Traces & Precedent Retrieval](./ADR-002-context-graph.md):** Extends `scale_kg` with `Domain.CONTEXT`, a Lean Semantic Graph Decision Trace schema, `DecisionTraceDecomposer` Kafka ingestion, and hybrid `GetPrecedents` / `ExplainDecision` Query Service APIs.

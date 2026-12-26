@@ -25,6 +25,7 @@ from scale_kg.routing.hybrid_rag import (
     VectorSearchHit,
     cosine_similarity,
 )
+from scale_kg.routing.precedent import PrecedentRetriever
 
 __all__ = [
     "DEFAULT_DERIVED_EDGE_RULES",
@@ -39,6 +40,7 @@ __all__ = [
     "HybridRAGRequest",
     "HybridRAGResult",
     "InMemoryVectorIndex",
+    "PrecedentRetriever",
     "QueryCoordinator",
     "SourceCitation",
     "VectorIndex",

@@ -380,3 +380,11 @@ class Authenticator:
             raise AuthorizationError(
                 f"Principal '{principal.subject}' lacks permission '{permission.value}'."
             )
+
+    def enforce_tenant(self, principal: Principal, tenant_id: str) -> None:
+        """Reject cross-tenant requests when the authenticated principal is tenant-scoped."""
+        if principal.tenant is not None and principal.tenant != tenant_id:
+            raise AuthorizationError(
+                f"Principal '{principal.subject}' (tenant '{principal.tenant}') "
+                f"is not authorized for tenant '{tenant_id}'."
+            )

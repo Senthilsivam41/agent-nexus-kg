@@ -19,12 +19,12 @@ For module-level class contracts, sequence flows, Parquet schemas, and algorithm
 1. **Lean Semantic Graph Rule (`GuardrailEnforcer`):**
    - Only topological routing metadata (`id`, `domain`, `entity_type`, `routing_props`, `lakehouse_ref`, `is_proxy`, `target_domain`, `is_bucket`) resides in the graph tier.
    - Forbidden payload keys (`content`, `raw_text`, `embedding`, `history_blob`) are rejected at write time (`LEAN_GRAPH_FORBIDDEN_PAYLOAD`).
-   - Content-bearing entity types (`document`, `chunk`, `passage`, `article`, `transcript`, `file`, `blob`, `artifact`) or nodes with `routing_props["has_content"] = True` must carry a non-empty `lakehouse_ref` (`LEAN_GRAPH_MISSING_LAKEHOUSE_REF`).
+   - Content-bearing entity types (`document`, `chunk`, `passage`, `article`, `transcript`, `file`, `blob`, `artifact`, `decision`, `tool_call`) or nodes with `routing_props["has_content"] = True` must carry a non-empty `lakehouse_ref` (`LEAN_GRAPH_MISSING_LAKEHOUSE_REF`).
 2. **Core Edges Only & Query-Time Derivation (`QueryCoordinator`):**
-   - Derived edge types (`SIMILAR_TO`, `INDIRECTLY_USES`, or any edge with `is_derived=True`) are rejected at write time unless `materialized_hot_path=True` (`UNMATERIALIZED_DERIVED_EDGE`).
+   - Derived edge types (`SIMILAR_TO`, `INDIRECTLY_USES`, `PRECEDENT_FOR`, or any edge with `is_derived=True`) are rejected at write time unless `materialized_hot_path=True` (`UNMATERIALIZED_DERIVED_EDGE`).
    - Inference executes on-the-fly during traversal via declarative `DerivedEdgeRule` definitions and automatically promotes frequently hit edges to `materialized_hot_path=True` once `hot_path_threshold` (default `3`) is reached.
 3. **Deterministic 16-Way Supernode Bucketing (`SupernodeBucketer`):**
-   - Seeded hubs (`Language`, `Country`, `technology:lang:python`, `customer:region:india`) and vertices whose degree reaches `supernode_degree_threshold` (default `1000` in `ScaleKGConfig`, configurable per bucketer) are split into 16 intermediate bucket vertices (`<hub_id>::bucket::0..15`) via `zlib.crc32(node_id) % 16`.
+   - Seeded hubs (`Language`, `Country`, `policy`, `actor`, `technology:lang:python`, `customer:region:india`, `context:policy:*`, `context:actor:*`) and vertices whose degree reaches `supernode_degree_threshold` (default `1000` in `ScaleKGConfig`, configurable per bucketer) are split into 16 intermediate bucket vertices (`<hub_id>::bucket::0..15`) via `zlib.crc32(node_id) % 16`.
    - Bucket hops (`BUCKET_LINK`) carry zero logical depth cost in 0-1 BFS (`run_guarded_bfs`) and are unwrapped before returning `TraversalResult.nodes` and `TraversalResult.paths`.
 4. **Hard Pre-Flight & Runtime Query Guardrails (`GuardrailConfig`):**
    - Every traversal is capped at `max_depth <= 3`, `max_results <= 5000`, `max_execution_seconds <= 2.0`, and `max_expanded_nodes <= 50000`.
@@ -49,7 +49,7 @@ For module-level class contracts, sequence flows, Parquet schemas, and algorithm
 
 ## 4. Semantic Domain Sharding & Cross-Shard Federation
 
-The graph is partitioned across four canonical `Domain` shards (`customer`, `knowledge`, `technology`, `product`):
+The graph is partitioned across five canonical `Domain` shards (`customer`, `knowledge`, `technology`, `product`, `context` — see proposed [ADR-002](ADR-002-context-graph.md) for `Domain.CONTEXT` Decision Traces and Precedent Retrieval):
 
 <img width="1024" height="1024" alt="image" src="https://github.com/user-attachments/assets/b76ee623-9cee-4afe-97ef-9d58b47387f4" />
 
@@ -102,8 +102,8 @@ All adapters implement `scale_kg.adapters.base.GraphStore` and expose an `Adapte
 ### 7-Workload Benchmark & ADR Pipeline (`scale_kg.benchmark`)
 
 - **Synthetic Power-Law Generator (`PowerLawGraphGenerator`):** Produces Zipf-distributed graphs across `micro` (80 nodes, 100M reference), `local` (1,000 nodes, 1B reference), and `cluster` (5,000 nodes, 10B reference) presets with deliberate supernodes and tunable `cross_domain_edge_share`.
-- **Frozen Golden Regression (`GoldenQuerySuite`):** Executes `GQ-01` through `GQ-07` across >= 2 adapters to verify 100% node/edge/path parity and zero bucket vertex leaks.
-- **7 PoC Workloads (`BenchmarkSuite`):** Traversal latency, supernode traversal, concurrent QPS ramp, bulk/streaming ingestion + write-discipline rejection, cross-partition cost ratio, HA fault injection/recovery, and 100M -> 1B -> 10B cost & latency extrapolation.
+- **Frozen Golden Regression (`GoldenQuerySuite`):** Executes `GQ-01` through `GQ-08` (including Context Graph `GQ-08`) across >= 2 adapters to verify 100% node/edge/path parity and zero bucket vertex leaks.
+- **7 PoC Workloads + Context Graph Workload (`BenchmarkSuite`):** Traversal latency, supernode traversal, concurrent QPS ramp, bulk/streaming ingestion + write-discipline rejection, cross-partition cost ratio, HA fault injection/recovery, 100M -> 1B -> 10B cost & latency extrapolation, and `run_context_graph_workload` (policy-hub write amplification & precedent retrieval P95 vs 2-hop 100 ms SLO).
 - **Gate 2 ADR (`generate_gate2_adr`):** Scores engines using fixed weights — Performance (35%), Scalability & Resilience (25%), Cost per 1B Edges (15%), Operability (15%), GraphRAG Fit (10%) — disqualifying reference baselines and contract stubs from production eligibility.
 
 ---

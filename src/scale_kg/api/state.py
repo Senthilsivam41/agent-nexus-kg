@@ -26,6 +26,7 @@ from scale_kg.api.models import (
     BenchmarkRunResponse,
     DirectoryResolveResponse,
     HealthResponse,
+    IngestDecisionTraceResponse,
     IngestRequest,
     IngestResponse,
     NeighborItem,
@@ -41,13 +42,29 @@ from scale_kg.api.models import (
 from scale_kg.benchmark.report import generate_gate2_adr, rank_engines
 from scale_kg.benchmark.workloads import BenchmarkSuite
 from scale_kg.config import ScaleKGConfig
-from scale_kg.core.guardrails import GuardrailEnforcer
+from scale_kg.core.guardrails import GuardrailEnforcer, GuardrailViolationError
 from scale_kg.core.models import (
+    DecisionExplanation,
+    DecisionTraceEventV1,
     Domain,
     EntityNode,
+    ExplainDecisionRequest,
+    GuardrailViolation,
+    GuardrailViolationCode,
+    PrecedentRequest,
+    PrecedentResponse,
     RelationshipEdge,
     TraversalRequest,
     TraversalResult,
+)
+from scale_kg.ingestion.decision_trace import (
+    DECISION_TRACE_TOPIC,
+    DecisionTraceDecomposer,
+    canonical_decision_id,
+)
+from scale_kg.ingestion.kafka_stream import (
+    IdempotentKafkaIngestor,
+    InMemoryKafkaConsumer,
 )
 from scale_kg.lakehouse.store import (
     HistoricalGraphSlice,
@@ -67,6 +84,7 @@ from scale_kg.routing.hybrid_rag import (
     HybridRAGResult,
     InMemoryVectorIndex,
 )
+from scale_kg.routing.precedent import PrecedentRetriever
 from scale_kg.security.auth import AuthConfig, Authenticator
 
 
@@ -210,10 +228,27 @@ class ScaleKGApiState:
         )
         self.vector_index = InMemoryVectorIndex()
         self.lakehouse = LakehouseContentStore(self.warehouse_dir / "lakehouse")
+        self.embedder = embedder
         self.hybrid_router = HybridGraphRAGRouter(
             vector_index=self.vector_index,
             coordinator=self.coordinator,
             lakehouse=self.lakehouse,
+            embedder=embedder,
+        )
+        self.trace_decomposer = DecisionTraceDecomposer(lakehouse=self.lakehouse)
+        self._trace_staging = InMemoryKafkaConsumer(topic=DECISION_TRACE_TOPIC)
+        self.trace_ingestor = IdempotentKafkaIngestor(
+            self.coordinator,
+            self._trace_staging,
+            enforcer=enforcer,
+            supernode_degree_threshold=self.config.supernode_degree_threshold,
+            num_buckets=self.config.num_buckets,
+        )
+        self.precedent_retriever = PrecedentRetriever(
+            coordinator=self.coordinator,
+            vector_index=self.vector_index,
+            lakehouse=self.lakehouse,
+            enforcer=enforcer,
             embedder=embedder,
         )
         from scale_kg.api.grpc_service import ScaleKGGrpcServicer
@@ -378,6 +413,124 @@ class ScaleKGApiState:
                 trace_id=span.trace_id,
             )
             return result
+
+    async def ingest_decision_trace(
+        self, event: DecisionTraceEventV1
+    ) -> IngestDecisionTraceResponse:
+        """Decompose a DecisionTraceEventV1 and ingest via IdempotentKafkaIngestor."""
+        dec_id = canonical_decision_id(event.decision.decision_id)
+        with self.telemetry.start_span(
+            "scale_kg.context.ingest_trace",
+            attributes={
+                "backend": self.backend_name,
+                "tenant_id": event.tenant_id,
+                "decision_id": dec_id,
+            },
+        ) as span:
+            self.telemetry.correlate_decision_traces(
+                span,
+                otel_trace_ids=[event.observability.otel_trace_id],
+                langfuse_trace_ids=[event.observability.langfuse_trace_id],
+            )
+            events = self.trace_decomposer.decompose(event)
+            before_metrics = self.trace_ingestor.metrics()
+            dlq_before = len(self.trace_ingestor.dead_letters)
+            self._trace_staging.publish(events)
+            after_metrics = await self.trace_ingestor.drain(
+                batch_size=max(500, len(events))
+            )
+
+            new_dlqs = self.trace_ingestor.dead_letters[dlq_before:]
+            guardrail_codes = {code.value for code in GuardrailViolationCode}
+            for rec in new_dlqs:
+                if rec.error_code in guardrail_codes:
+                    raise GuardrailViolationError(
+                        GuardrailViolation(
+                            code=GuardrailViolationCode(rec.error_code),
+                            message=rec.detail,
+                            phase="write",
+                            entity_id=dec_id,
+                        )
+                    )
+
+            embeddings_indexed = 0
+            failed_ids = {rec.event_id for rec in new_dlqs}
+            if f"{event.event_id}:node:{dec_id}" not in failed_ids:
+                emb = event.decision.summary_embedding
+                if (
+                    emb is None
+                    and event.decision.summary_text
+                    and self.embedder is not None
+                ):
+                    emb = self.embedder(event.decision.summary_text)
+                if emb:
+                    self.vector_index.upsert(dec_id, emb, domain=Domain.CONTEXT)
+                    embeddings_indexed = 1
+
+            self.telemetry.metrics.inc_counter(
+                "scale_kg_context_traces_ingested_total",
+                labels={"tenant_id": event.tenant_id},
+            )
+            return IngestDecisionTraceResponse(
+                decision_id=dec_id,
+                events_emitted=len(events),
+                nodes_upserted=after_metrics.nodes_upserted
+                - before_metrics.nodes_upserted,
+                edges_upserted=after_metrics.edges_upserted
+                - before_metrics.edges_upserted,
+                embeddings_indexed=embeddings_indexed,
+                dead_lettered=len(new_dlqs),
+            )
+
+    async def get_precedents(self, request: PrecedentRequest) -> PrecedentResponse:
+        """Retrieve ranked decision precedents with tenant scoping and trace correlation."""
+        with self.telemetry.start_span(
+            "scale_kg.context.get_precedents",
+            attributes={
+                "backend": self.backend_name,
+                "tenant_id": request.tenant_id,
+                "domain_scope": request.domain_scope or "",
+                "top_k": request.top_k,
+            },
+        ) as span:
+            response = await self.precedent_retriever.get_precedents(request)
+            span.attributes["candidates_scanned"] = response.candidates_scanned
+            span.attributes["precedent_count"] = len(response.precedents)
+            span.attributes["aborted"] = response.aborted
+            self.telemetry.correlate_decision_traces(
+                span,
+                otel_trace_ids=[p.otel_trace_id for p in response.precedents],
+                langfuse_trace_ids=[p.langfuse_trace_id for p in response.precedents],
+            )
+            self.telemetry.record_precedent_trace(
+                request, response, trace_id=span.trace_id
+            )
+            self.telemetry.metrics.inc_counter(
+                "scale_kg_context_precedent_queries_total",
+                labels={"aborted": str(response.aborted).lower()},
+            )
+            return response
+
+    async def explain_decision(
+        self, request: ExplainDecisionRequest
+    ) -> DecisionExplanation:
+        """Explain a decision's causal subgraph and correlate observability trace IDs."""
+        with self.telemetry.start_span(
+            "scale_kg.context.explain_decision",
+            attributes={
+                "backend": self.backend_name,
+                "tenant_id": request.tenant_id,
+                "decision_id": request.decision_id,
+            },
+        ) as span:
+            explanation = await self.precedent_retriever.explain_decision(request)
+            self.telemetry.correlate_decision_traces(
+                span,
+                otel_trace_ids=[explanation.otel_trace_id],
+                langfuse_trace_ids=[explanation.langfuse_trace_id],
+            )
+            self.telemetry.metrics.inc_counter("scale_kg_context_explain_queries_total")
+            return explanation
 
     async def get_node(self, node_id: str) -> EntityNode:
         """Fetch an EntityNode by ID or registered alias, or raise EntityResolutionError."""

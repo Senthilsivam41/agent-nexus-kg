@@ -379,3 +379,6 @@ class LakehouseContentStore:
         self._hydration_calls = 0
         self._hydrated_doc_count = 0
         self._ensure_layout()
+
+
+LakehouseStore = LakehouseContentStore
